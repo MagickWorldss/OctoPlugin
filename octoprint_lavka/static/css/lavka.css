@@ -167,6 +167,31 @@
     text-align: right;
 }
 
+.lavka-queue-title {
+    margin: 18px 0 8px;
+    font-size: 18px;
+    font-weight: normal;
+}
+
+.lavka-queue-empty,
+.lavka-order-meta {
+    color: #8a7564;
+}
+
+.lavka-order {
+    padding: 10px 0;
+    border-top: 1px solid #eadfce;
+}
+
+.lavka-order strong {
+    font-weight: normal;
+}
+
+.lavka-order span {
+    margin-left: 8px;
+    color: #8a5a32;
+}
+
 @media (max-width: 900px) {
     #tab_plugin_lavka.lavka {
         grid-template-columns: 1fr;

@@ -12,7 +12,7 @@
     </section>
 
     <aside class="lavka-side">
-        <p class="lavka-kicker">Лавка</p>
+        <p class="lavka-kicker" data-bind="text: displayName"></p>
         <h2 class="lavka-title" data-bind="text: title"></h2>
         <div class="lavka-track" aria-hidden="true"><span data-bind="style: {width: progressWidth}"></span></div>
         <p class="lavka-progress" data-bind="text: progressLabel"></p>
@@ -43,5 +43,18 @@
             <em data-bind="text: 'цель ' + (temperature.bedTemp.target() ? Number(temperature.bedTemp.target()).toFixed(0) : '0') + '°'"></em>
         </div>
         <!-- /ko -->
+
+        <h3 class="lavka-queue-title">Очередь</h3>
+        <p class="lavka-queue-empty" data-bind="visible: orders().length === 0">Пока пусто</p>
+        <div data-bind="foreach: orders">
+            <div class="lavka-order">
+                <div>
+                    <strong data-bind="text: original_name"></strong>
+                    <span data-bind="text: status_label"></span>
+                </div>
+                <div class="lavka-order-meta" data-bind="text: telegram"></div>
+                <button type="button" class="lavka-button" data-bind="click: $root.markOrder, visible: status === 'new'">Это печатается</button>
+            </div>
+        </div>
     </aside>
 </div>
