@@ -1,12 +1,25 @@
 import json
 import os
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_OPEN = 30
 ALLOWED = {".stl", ".3mf"}
+
+SHIPPING_OPTIONS = {
+    "pickup": {"label": "Самовывоз, Вильнюс", "price_eur": 0.0},
+    "lp_xs": {"label": "LP Express Lietuva, XS", "price_eur": 2.05},
+    "lp_s": {"label": "LP Express Lietuva, S", "price_eur": 2.55},
+    "lp_m": {"label": "LP Express Lietuva, M", "price_eur": 3.60},
+    "lp_l": {"label": "LP Express Lietuva, L", "price_eur": 4.55},
+    "lp_xl": {"label": "LP Express Lietuva, XL", "price_eur": 6.95},
+}
+
+DEFAULT_PLASTICS = "PLA\nPETG"
+DEFAULT_COLORS = "белый\nчёрный\nсерый\nкрасный\nсиний"
 
 
 def data_dir():
@@ -30,6 +43,22 @@ def _name_path():
     return os.path.join(data_dir(), "display_name.txt")
 
 
+def _bot_username_path():
+    return os.path.join(data_dir(), "bot_username.txt")
+
+
+def _materials_path():
+    return os.path.join(data_dir(), "materials.json")
+
+
+def _events_path():
+    return os.path.join(data_dir(), "events.json")
+
+
+def _public_status_path():
+    return os.path.join(data_dir(), "public_status.json")
+
+
 def clean_name(value):
     value = " ".join(str(value or "").split())
     value = "".join(ch for ch in value if ch.isalnum() or ch in " -_'’«».")
@@ -49,7 +78,153 @@ def write_display_name(value):
     path = _name_path()
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(clean_name(value))
+    os.chmod(path, 0o644)
+
+
+def read_bot_username():
+    env = os.environ.get("LAVKA_BOT_USERNAME", "").strip().lstrip("@")
+    if env:
+        return env[:64]
+    try:
+        with open(_bot_username_path(), encoding="utf-8") as handle:
+            return " ".join(handle.read().split()).lstrip("@")[:64]
+    except OSError:
+        return ""
+
+
+def _owner_id_path():
+    return os.path.join(data_dir(), "owner_user_id.txt")
+
+
+def read_owner_user_id():
+    try:
+        with open(_owner_id_path(), encoding="utf-8") as handle:
+            return " ".join(handle.read().split())[:32]
+    except OSError:
+        return ""
+
+
+def write_owner_user_id(value):
+    value = " ".join(str(value or "").split())[:32]
+    path = _owner_id_path()
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(value)
     os.chmod(path, 0o666)
+
+
+def write_bot_username(value):
+    value = " ".join(str(value or "").split()).lstrip("@")[:64]
+    path = _bot_username_path()
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(value)
+    os.chmod(path, 0o666)
+
+
+def _parse_stock_lines(text, default):
+    source = (text or "").strip() or default
+    items = []
+    for raw in source.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        in_stock = True
+        if line.startswith("- "):
+            in_stock = False
+            line = line[2:].strip()
+        elif line.startswith("#"):
+            in_stock = False
+            line = line.lstrip("#").strip()
+        name = line[:80]
+        if name:
+            items.append({"name": name, "in_stock": in_stock})
+    return items
+
+
+def write_materials(plastics_text, colors_text, shipping_note=""):
+    data = {
+        "plastics": _parse_stock_lines(plastics_text, DEFAULT_PLASTICS),
+        "colors": _parse_stock_lines(colors_text, DEFAULT_COLORS),
+        "shipping_note": " ".join(str(shipping_note or "").split())[:500],
+        "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    path = _materials_path()
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.chmod(path, 0o666)
+    return data
+
+
+def read_materials():
+    path = _materials_path()
+    if not os.path.exists(path):
+        return write_materials(DEFAULT_PLASTICS, DEFAULT_COLORS, "")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return write_materials(DEFAULT_PLASTICS, DEFAULT_COLORS, "")
+
+
+def materials_for_public():
+    data = read_materials()
+    return {
+        "plastics": [p["name"] for p in data.get("plastics", []) if p.get("in_stock")],
+        "colors": [c["name"] for c in data.get("colors", []) if c.get("in_stock")],
+        "shipping": [
+            {"id": key, "label": opt["label"], "price_eur": opt["price_eur"]}
+            for key, opt in SHIPPING_OPTIONS.items()
+        ],
+        "shipping_note": data.get("shipping_note") or "",
+    }
+
+
+def read_public_status():
+    try:
+        with open(_public_status_path(), encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {
+            "state": "offline",
+            "state_label": "Нет данных",
+            "progress": 0,
+            "filename": "",
+            "printing": False,
+        }
+
+
+def write_public_status(payload):
+    path = _public_status_path()
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    os.chmod(path, 0o666)
+
+
+def push_event(event_type, payload=None):
+    row = {
+        "id": uuid.uuid4().hex[:12],
+        "type": event_type,
+        "payload": payload or {},
+        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    path = _events_path()
+    events = []
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                events = json.load(handle)
+            if not isinstance(events, list):
+                events = []
+        except (OSError, json.JSONDecodeError):
+            events = []
+    events.append(row)
+    events = events[-200:]
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(events, handle, ensure_ascii=False, indent=2)
+    os.chmod(path, 0o666)
+    return row
 
 
 def _load(handle):
@@ -66,7 +241,7 @@ def _save(handle, orders):
     handle.truncate()
     json.dump(orders, handle, ensure_ascii=False, indent=2)
     handle.flush()
-    os.chmod(_queue_path(), 0o666)
+    os.chmod(_queue_path(), 0o600)
 
 
 def _with_queue(mutator):
@@ -74,7 +249,7 @@ def _with_queue(mutator):
     if not os.path.exists(path):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("[]")
-        os.chmod(path, 0o666)
+        os.chmod(path, 0o600)
     with open(path, "r+", encoding="utf-8") as handle:
         import fcntl
 
@@ -129,29 +304,42 @@ def for_owner():
     return rows
 
 
-def for_public():
-    rows = []
-    for order in for_owner():
-        if order.get("status") == "cancelled":
-            continue
-        rows.append(
-            {
-                "original_name": order.get("original_name") or "",
-                "status_label": order.get("status_label") or "",
-            }
-        )
-    return rows
+def _normalize_telegram(value):
+    contact = " ".join(str(value or "").split())
+    if not contact:
+        return ""
+    if not contact.startswith("@") and contact.isdigit() is False:
+        if re.match(r"^[A-Za-z][A-Za-z0-9_]{4,31}$", contact.lstrip("@")):
+            contact = "@" + contact.lstrip("@")
+    return contact[:64]
 
 
-def add_order(original_name, telegram, note, payload):
+def _validate_shipping(shipping_id):
+    key = (shipping_id or "pickup").strip().lower()
+    if key not in SHIPPING_OPTIONS:
+        raise ValueError("Выберите доставку из списка")
+    return key
+
+
+def add_order(
+    original_name,
+    telegram,
+    note,
+    payload,
+    plastic="",
+    color="",
+    shipping="pickup",
+    source_order_id="",
+):
     ext = os.path.splitext(original_name or "")[1].lower()
     if ext not in ALLOWED:
         raise ValueError("Нужен файл STL или 3MF")
     if len(payload) > MAX_BYTES:
         raise ValueError("Файл больше 50 МБ")
-    contact = " ".join(str(telegram or "").split())
+    contact = _normalize_telegram(telegram)
     if not contact or len(contact) > 64:
         raise ValueError("Напишите Telegram, куда ответить")
+    ship = _validate_shipping(shipping)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(original_name))[:80]
     stored = uuid.uuid4().hex[:10] + "_" + safe
     path = os.path.join(data_dir(), "uploads", stored)
@@ -164,9 +352,15 @@ def add_order(original_name, telegram, note, payload):
         "stored_name": stored,
         "telegram": contact,
         "note": " ".join(str(note or "").split())[:280],
+        "plastic": " ".join(str(plastic or "").split())[:40],
+        "color": " ".join(str(color or "").split())[:40],
+        "shipping": ship,
+        "shipping_label": SHIPPING_OPTIONS[ship]["label"],
+        "shipping_eur": SHIPPING_OPTIONS[ship]["price_eur"],
         "status": "new",
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "print_name": "",
+        "copied_from": source_order_id or "",
     }
 
     def mutate(orders):
@@ -184,6 +378,67 @@ def add_order(original_name, telegram, note, payload):
         except OSError:
             pass
         raise
+
+
+def duplicate_order_from_printing(telegram, note="", plastic="", color="", shipping="pickup"):
+    contact = _normalize_telegram(telegram)
+    if not contact:
+        raise ValueError("Напишите Telegram, куда ответить")
+
+    def mutate(orders):
+        source = None
+        for order in orders:
+            if order.get("status") == "printing":
+                source = order
+                break
+        if not source:
+            raise ValueError("Сейчас ничего не печатается")
+        stored_name = source.get("stored_name")
+        if not stored_name:
+            raise ValueError("У текущей печати нет файла заказа")
+        src_path = os.path.join(data_dir(), "uploads", stored_name)
+        if not os.path.isfile(src_path):
+            raise ValueError("Файл текущей печати не найден")
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", source.get("original_name") or "copy.stl")[:80]
+        new_stored = uuid.uuid4().hex[:10] + "_" + safe
+        dst_path = os.path.join(data_dir(), "uploads", new_stored)
+        shutil.copy2(src_path, dst_path)
+        os.chmod(dst_path, 0o644)
+        ship = _validate_shipping(shipping)
+        new_order = {
+            "id": uuid.uuid4().hex[:8],
+            "original_name": source.get("original_name") or "копия.stl",
+            "stored_name": new_stored,
+            "telegram": contact,
+            "note": " ".join(str(note or "").split())[:280],
+            "plastic": " ".join(str(plastic or "").split())[:40] or source.get("plastic", ""),
+            "color": " ".join(str(color or "").split())[:40] or source.get("color", ""),
+            "shipping": ship,
+            "shipping_label": SHIPPING_OPTIONS[ship]["label"],
+            "shipping_eur": SHIPPING_OPTIONS[ship]["price_eur"],
+            "status": "new",
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "print_name": "",
+            "copied_from": source.get("id") or "",
+        }
+        open_count = sum(1 for item in orders if item.get("status") in ("new", "printing"))
+        if open_count >= MAX_OPEN:
+            try:
+                os.remove(dst_path)
+            except OSError:
+                pass
+            raise ValueError("Очередь заполнена")
+        orders.append(new_order)
+        return new_order
+
+    return _with_queue(mutate)
+
+
+def find_printing_order():
+    for order in list_orders():
+        if order.get("status") == "printing":
+            return order
+    return None
 
 
 def mark_printing(order_id, print_name):

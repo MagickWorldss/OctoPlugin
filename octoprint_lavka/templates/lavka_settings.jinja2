@@ -4,7 +4,54 @@
         <label class="control-label" for="lavka-display-name">Название у вас</label>
         <div class="controls">
             <input type="text" id="lavka-display-name" class="input-block-level" data-bind="value: settings.plugins.lavka.display_name">
-            <span class="help-block">Так называются вкладка и публичная страница на этом сервере. В репозитории проект остаётся «Лавка». После смены обновите страницу OctoPrint.</span>
+            <span class="help-block">Так называются вкладка и публичная страница (например Smokier-House). В репозитории проект остаётся «Лавка».</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-bot-username">Telegram-бот</label>
+        <div class="controls">
+            <input type="text" id="lavka-bot-username" class="input-block-level" data-bind="value: settings.plugins.lavka.bot_username" placeholder="MyLavkaBot">
+            <span class="help-block">Имя без @ — для ссылки на публичной странице. Токен бота — ниже; после сохранения пишется в lavka-data/telegram.env (не в git).</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-token">Токен бота</label>
+        <div class="controls">
+            <input type="password" id="lavka-token" class="input-block-level" data-bind="value: settings.plugins.lavka.telegram_bot_token" autocomplete="new-password">
+            <span class="help-block">Необязательно, если уже лежит в файле на сервере. Перезапустите lavka-telegram.service после смены.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-owner">ID админа</label>
+        <div class="controls">
+            <input type="text" id="lavka-owner" class="input-block-level" data-bind="value: settings.plugins.lavka.owner_user_id">
+            <span class="help-block">По умолчанию можно взять OWNER_USER_ID из секретаря (/opt/stacks/secretutka/.env).</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-plastics">Пластики</label>
+        <div class="controls">
+            <textarea id="lavka-plastics" class="input-block-level" rows="4" data-bind="value: settings.plugins.lavka.plastics_text"></textarea>
+            <span class="help-block">Одна строка — один вариант. Строка с «- » или «#» — нет в наличии на витрине.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-colors">Цвета</label>
+        <div class="controls">
+            <textarea id="lavka-colors" class="input-block-level" rows="5" data-bind="value: settings.plugins.lavka.colors_text"></textarea>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-shipping-note">Доставка, примечание</label>
+        <div class="controls">
+            <textarea id="lavka-shipping-note" class="input-block-level" rows="2" data-bind="value: settings.plugins.lavka.shipping_note"></textarea>
+            <span class="help-block">Тарифы LP Express на витрине фиксированные; здесь — пояснение для посетителей.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-stripe">Stripe (позже)</label>
+        <div class="controls">
+            <input type="text" id="lavka-stripe" class="input-block-level" data-bind="value: settings.plugins.lavka.stripe_note" placeholder="пока не используется">
         </div>
     </div>
 </form>
