@@ -1,0 +1,12 @@
+[Unit]
+Description=Lavka TikTok camera restream
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/smokier/OctoPlugin
+ExecStart=/usr/bin/python3 /home/smokier/OctoPlugin/lavka_tiktok.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

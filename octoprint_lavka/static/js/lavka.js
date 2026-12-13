@@ -68,6 +68,18 @@ $(function () {
             OctoPrint.simpleApiCommand("lavka", "mark", {id: order.id}).done(self.refreshOrders);
         };
 
+        self.markPaid = function (order) {
+            OctoPrint.simpleApiCommand("lavka", "paid", {id: order.id}).done(self.refreshOrders);
+        };
+
+        self.markShipped = function (order) {
+            OctoPrint.simpleApiCommand("lavka", "ship", {id: order.id}).done(self.refreshOrders);
+        };
+
+        self.markDelivered = function (order) {
+            OctoPrint.simpleApiCommand("lavka", "deliver", {id: order.id}).done(self.refreshOrders);
+        };
+
         self.onAfterBinding = function () {
             self.refreshOrders();
             setInterval(self.refreshOrders, 15000);

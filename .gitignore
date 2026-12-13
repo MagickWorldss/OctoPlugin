@@ -6,5 +6,6 @@ dist/
 build/
 .venv/
 telegram.env
+tiktok.env
 admin_id
 owner_user_id.txt

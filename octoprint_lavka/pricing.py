@@ -14,8 +14,16 @@ from xml.etree import ElementTree
 
 DEFAULT_FILL_FACTOR = 0.20
 DEFAULT_EURO_PER_GRAM = 0.05
-DEFAULT_LABOR_PER_GRAM = 0.0
-DEFAULT_LABOR_PER_HOUR = 0.0
+# Eurostat nrg_pc_204, Литва, полоса DC, 2026-S1, все налоги: 0,2162 €/кВт⋅ч.
+# Ender-3 V3 SE в среднем около 110 Вт на печати PLA, это 0,11 кВт.
+# Работа за час = электричество + 1 €. Пока нет часов нарезки, та же ставка
+# размазывается на 12 г/ч — это оценка очереди, не измеренный расход пластика.
+ELECTRICITY_EUR_PER_KWH = 0.2162
+PRINTER_KW = 0.110
+LABOR_MARKUP_EUR_PER_HOUR = 1.0
+GRAMS_PER_HOUR_ESTIMATE = 12.0
+DEFAULT_LABOR_PER_HOUR = round(ELECTRICITY_EUR_PER_KWH * PRINTER_KW + LABOR_MARKUP_EUR_PER_HOUR, 4)
+DEFAULT_LABOR_PER_GRAM = round(DEFAULT_LABOR_PER_HOUR / GRAMS_PER_HOUR_ESTIMATE, 4)
 DEFAULT_MINIMUM_EUR = 0.0
 # Пакет в приложении Telegram: 100 звёзд = 2,29 €. Отдельного API курса нет.
 OFFICIAL_STARS_PER_PACK = 100
@@ -662,7 +670,7 @@ def customer_quote(order):
         words = (
             "Точно по нарезке. Пластик — граммы файла, умноженные на евро за грамм, "
             "записанные в заказ. Работа — часы нарезки, умноженные на ставку за час из заказа. "
-            "Доставка осталась той, что выбрали при заказе."
+            "Цена изделия — пластик плюс работа, без доставки. Доставка прибавляется в итоге."
         )
         total = order.get("total_eur")
         stars = int(order.get("stars") or 0)
@@ -692,8 +700,9 @@ def customer_quote(order):
         ]
         words = (
             "Оценка. Пластик — объём в см³, умноженный на плотность, на заполнение и на евро за грамм выбранной катушки. "
-            "Заполнение не учитывает поддержки. Работа — оценка граммов, умноженная на ставку за грамм. "
-            "Доставка — выбранный тариф в евро."
+            "Заполнение не учитывает поддержки. Работа — оценка граммов, умноженная на ставку за грамм: "
+            "это электричество плюс 1 € за час, размазанные на 12 г/ч, пока нарезка не дала настоящие часы. "
+            "Цена изделия — пластик плюс работа, без доставки. Доставка прибавляется в итоге."
         )
         total = order.get("total_eur")
         stars = int(order.get("stars") or 0)
@@ -709,9 +718,16 @@ def customer_quote(order):
         words += " Звёзды — округление вверх от итого в евро, делённого на %s € за звезду." % _trim(rate, 4)
     elif rate <= 0:
         words += " Курс звезды не задан, в звёздах сумма не называется."
+    item = None
+    try:
+        if order.get("plastic_eur") is not None and order.get("labor_eur") is not None:
+            item = _money(float(order.get("plastic_eur") or 0) + float(order.get("labor_eur") or 0))
+    except (TypeError, ValueError):
+        item = None
     return {
         "label": label,
         "lines": lines,
+        "item_eur": item,
         "total_eur": total,
         "stars": stars,
         "words": " ".join(words.split()),
@@ -726,10 +742,12 @@ def customer_plain(order):
     rows = [quote["label"]]
     for line in quote["lines"]:
         rows.append("%s: %s" % (line["name"], line["detail"]))
+    if quote.get("item_eur") is not None:
+        rows.append("Изделие без доставки: %s" % _eur(quote["item_eur"]))
     if quote.get("total_eur") is None:
-        rows.append("Итого: нет, объём не посчитан")
+        rows.append("Итого с доставкой: нет, объём не посчитан")
     else:
-        rows.append("Итого: %s" % _eur(quote["total_eur"]))
+        rows.append("Итого с доставкой: %s" % _eur(quote["total_eur"]))
     if quote.get("stars"):
         rows.append("Звёзды: %s" % quote["stars"])
     else:

@@ -52,12 +52,17 @@
                     <strong data-bind="text: original_name"></strong>
                     <span data-bind="text: status_label"></span>
                 </div>
+                <div class="lavka-order-meta" data-bind="text: 'Номер ' + (number || id)"></div>
                 <div class="lavka-order-meta" data-bind="text: telegram"></div>
                 <div class="lavka-order-meta lavka-price" data-bind="text: price_text, visible: price_text"></div>
-                <div class="lavka-order-meta" data-bind="visible: paid_at, text: (stars_amount || 0) + ' звёзд'"></div>
+                <div class="lavka-order-meta" data-bind="visible: telegram_payment_charge_id, text: (stars_amount || 0) + ' звёзд'"></div>
+                <div class="lavka-order-meta" data-bind="visible: payment_method === 'transfer', text: 'перевод, комментарий ' + (number || id)"></div>
                 <div class="lavka-order-meta" data-bind="visible: telegram_payment_charge_id, text: 'оплата ' + telegram_payment_charge_id"></div>
                 <div class="lavka-order-meta" data-bind="visible: extra_payment_charge_id, text: 'ещё ' + extra_payment_charge_id"></div>
                 <button type="button" class="lavka-button" data-bind="click: $root.markOrder, visible: status === 'new'">Это печатается</button>
+                <button type="button" class="lavka-button" data-bind="click: $root.markPaid, visible: status === 'done' && !paid_at">Деньги пришли</button>
+                <button type="button" class="lavka-button" data-bind="click: $root.markShipped, visible: paid_at && !shipped_at">Отправлено</button>
+                <button type="button" class="lavka-button" data-bind="click: $root.markDelivered, visible: shipped_at && !delivered_at">Доставлено</button>
             </div>
         </div>
         <h3 class="lavka-queue-title">Уже напечатано</h3>

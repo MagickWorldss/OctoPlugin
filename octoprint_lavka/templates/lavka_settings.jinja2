@@ -59,15 +59,15 @@
     <div class="control-group">
         <label class="control-label" for="lavka-labor-gram">Работа за грамм</label>
         <div class="controls">
-            <input type="number" id="lavka-labor-gram" min="0" step="0.01" data-bind="value: settings.plugins.lavka.labor_per_gram">
-            <span class="help-block">Евро за грамм оценки, пока нет нарезки.</span>
+            <input type="number" id="lavka-labor-gram" min="0" step="0.0001" data-bind="value: settings.plugins.lavka.labor_per_gram">
+            <span class="help-block">Пока нет часов нарезки. Сейчас это 1,0238 €/ч, делённые на 12 г/ч: 0,0853 €/г. Смена числа попадает только в следующий заказ.</span>
         </div>
     </div>
     <div class="control-group">
         <label class="control-label" for="lavka-labor-hour">Работа за час</label>
         <div class="controls">
-            <input type="number" id="lavka-labor-hour" min="0" step="0.01" data-bind="value: settings.plugins.lavka.labor_per_hour">
-            <span class="help-block">Евро за час, когда у нарезки уже есть граммы и время.</span>
+            <input type="number" id="lavka-labor-hour" min="0" step="0.0001" data-bind="value: settings.plugins.lavka.labor_per_hour">
+            <span class="help-block">Электричество плюс 1 €. Средняя бытовая цена в Литве за первое полугодие 2026, Eurostat, все налоги: 0,2162 €/кВт⋅ч. Принтер около 110 Вт, это 0,0238 €/ч. Вместе 1,0238 €/ч. Когда нарезка даст часы, работа считается по этой ставке.</span>
         </div>
     </div>
     <div class="control-group">
@@ -88,7 +88,7 @@
         <label class="control-label" for="lavka-pay-url">Ссылка на оплату</label>
         <div class="controls">
             <input type="url" id="lavka-pay-url" class="input-block-level" data-bind="value: settings.plugins.lavka.pay_url" placeholder="https://revolut.me/...">
-            <span class="help-block">Сюда можно вставить ссылку Revolut или другую https-ссылку. После готовой печати бот отправит её вместе с суммой в евро. Деньги приходят на тот счёт, который открывает ссылка. В BotFather список провайдеров пуст, пока вы сами не подключите одного из них: Stripe там появится только после подключения, не как готовая кнопка.</span>
+            <span class="help-block">Для ссылки Revolut бот сам подставит сумму и номер заказа в комментарий. Другую https-ссылку отправит как есть и попросит написать номер текстом. Деньги по ссылке бот не видит: когда перевод пришёл, нажмите «Деньги пришли» во вкладке. Карта внутри Telegram заработает только после подключения провайдера в BotFather.</span>
         </div>
     </div>
     <div class="control-group">

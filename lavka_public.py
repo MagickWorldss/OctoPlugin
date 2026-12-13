@@ -98,7 +98,7 @@ def _bot_block():
     return f"""
   <section class="bot-cta">
     <h2>Уведомления в Telegram</h2>
-    <p>Чтобы получать «печать началась», снимок стола и сообщение «готово», откройте бота и нажмите
+    <p>Чтобы получать «отправлен в печать», снимок стола и «напечатан», откройте бота и нажмите
     <strong>/start</strong>. Пока вы не нажмёте Start, Telegram не разрешает боту писать первым — мы не сможем
     ответить на заказ.</p>
     <p><a class="bot-link" href="{link}" rel="noopener">{name}</a> → Start, затем укажите тот же @ник в форме ниже.</p>
@@ -169,10 +169,12 @@ def _quote_html(quote, element_id):
             "<p><strong>%s.</strong> %s</p>"
             % (html.escape(line.get("name") or ""), html.escape(line.get("detail") or ""))
         )
+    if quote.get("item_eur") is not None:
+        parts.append("<p class='total'>Изделие без доставки: %.2f €</p>" % float(quote["item_eur"]))
     if quote.get("total_eur") is None:
-        parts.append("<p class='total'>Итого: нет, объём не посчитан</p>")
+        parts.append("<p class='total'>Итого с доставкой: нет, объём не посчитан</p>")
     else:
-        parts.append("<p class='total'>Итого: %.2f €</p>" % float(quote["total_eur"]))
+        parts.append("<p class='total'>Итого с доставкой: %.2f €</p>" % float(quote["total_eur"]))
     if quote.get("stars"):
         parts.append("<p>Звёзды: %s</p>" % int(quote["stars"]))
     else:
@@ -232,6 +234,8 @@ def page(message="", show_want_same=False, quote=None):
   h2 {{ font-size: 1.05rem; margin: 0 0 10px; color: #ff7ae6; }}
   p {{ margin: 4px 0 0; color: #b7c9d6; }}
   .muted {{ color: #7f93a8; font-size: 0.92rem; }}
+  footer {{ margin: 28px 0 8px; }}
+  a {{ color: #3dffe8; }}
   .kicker {{ color: #ff2bd6; font-family: Orbitron, sans-serif; font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase; }}
   .stage {{ position: relative; background: #05070d; border-bottom: 1px solid #1d3b48; }}
   .stage img {{ display: block; width: 100%; height: auto; min-height: 120px; }}
@@ -308,6 +312,9 @@ def page(message="", show_want_same=False, quote=None):
   <textarea id="note" name="note" rows="3" maxlength="280"></textarea>
   <button type="submit">В очередь</button>
 </form>
+<footer>
+  <p class="muted">Поддержать стол: <a href="https://revolut.me/smokier">Revolut</a> или <a href="https://paypal.me/Rubasheuski">PayPal</a>. Это донат, не оплата заказа.</p>
+</footer>
 <dialog id="want-dialog">
   <form method="post" action="/want-same">
     <h2>Хочу себе такое</h2>
@@ -388,10 +395,13 @@ def page(message="", show_want_same=False, quote=None):
       data.lines.forEach(function (line) {{
         body += "<p><strong>" + esc(line.name) + ".</strong> " + esc(line.detail) + "</p>";
       }});
+      if (data.item_eur != null) {{
+        body += "<p class='total'>Изделие без доставки: " + Number(data.item_eur).toFixed(2) + " €</p>";
+      }}
       if (data.total_eur == null) {{
-        body += "<p class='total'>Итого: нет, объём не посчитан</p>";
+        body += "<p class='total'>Итого с доставкой: нет, объём не посчитан</p>";
       }} else {{
-        body += "<p class='total'>Итого: " + Number(data.total_eur).toFixed(2) + " €</p>";
+        body += "<p class='total'>Итого с доставкой: " + Number(data.total_eur).toFixed(2) + " €</p>";
       }}
       body += data.stars ? ("<p>Звёзды: " + data.stars + "</p>") : "<p>Звёзды: курс не задан или сумма нулевая</p>";
       if (data.words) body += "<p class='muted'>" + esc(data.words) + "</p>";

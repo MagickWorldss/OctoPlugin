@@ -7,12 +7,15 @@ import flask
 
 from octoprint_lavka.pricing import (
     DEFAULT_EURO_PER_STAR,
+    DEFAULT_LABOR_PER_GRAM,
+    DEFAULT_LABOR_PER_HOUR,
     DEFAULT_SHIPPING_TEXT,
     DEFAULT_SPOOLS_TEXT,
     gcode_grams_hours_from_path,
     normalize_rate,
 )
 from octoprint_lavka.queue import (
+    advance_order,
     apply_exact_pricing,
     clean_name,
     finish_print,
@@ -20,6 +23,7 @@ from octoprint_lavka.queue import (
     mark_printing,
     find_printing_order,
     match_print,
+    order_ref,
     orders_awaiting_exact,
     push_event,
     write_bot_username,
@@ -85,8 +89,8 @@ class LavkaPlugin(
             shipping_tariffs=DEFAULT_SHIPPING_TEXT,
             fill_factor=0.20,
             euro_per_gram=0.05,
-            labor_per_gram=0.0,
-            labor_per_hour=0.0,
+            labor_per_gram=DEFAULT_LABOR_PER_GRAM,
+            labor_per_hour=DEFAULT_LABOR_PER_HOUR,
             minimum_eur=0.0,
             euro_per_star=DEFAULT_EURO_PER_STAR,
             pay_url="",
@@ -193,7 +197,7 @@ class LavkaPlugin(
             self._settings.save()
         self._sync_files()
         self._refresh_public_status()
-        self._logger.info("Лавка 0.6.0, название: %s", self._display_name())
+        self._logger.info("Лавка 0.6.2, название: %s", self._display_name())
 
     def on_print_progress(self, storage, path, progress):
         self._refresh_public_status()
@@ -236,27 +240,34 @@ class LavkaPlugin(
         return dict(orders=for_owner())
 
     def get_api_commands(self):
-        return dict(mark=["id"])
+        return dict(mark=["id"], paid=["id"], ship=["id"], deliver=["id"])
 
     def on_api_command(self, command, data):
-        if command != "mark":
+        if command == "mark":
+            print_name = "вручную"
+            try:
+                current = self._printer.get_current_job() or {}
+                fileinfo = current.get("file") or {}
+                print_name = fileinfo.get("name") or print_name
+            except Exception:
+                self._logger.exception("Не удалось прочитать текущий файл")
+            order = mark_printing(data.get("id"), print_name)
+            if order:
+                push_event("order_printing", self._event_payload(print_name, order))
             return
-        print_name = "вручную"
-        try:
-            current = self._printer.get_current_job() or {}
-            fileinfo = current.get("file") or {}
-            print_name = fileinfo.get("name") or print_name
-        except Exception:
-            self._logger.exception("Не удалось прочитать текущий файл")
-        order = mark_printing(data.get("id"), print_name)
+        step = {"paid": "paid", "ship": "shipped", "deliver": "delivered"}.get(command)
+        if not step:
+            return
+        order = advance_order(data.get("id"), step)
         if order:
-            push_event("order_printing", {"order_id": order.get("id"), "telegram": order.get("telegram")})
+            push_event("order_" + step, self._event_payload("", order))
 
     def _event_payload(self, name, order):
         order = order or {}
         return {
             "name": os.path.basename(name or ""),
             "order_id": order.get("id"),
+            "number": order_ref(order),
             "telegram": order.get("telegram") or "",
             "chat_id": order.get("chat_id") or "",
         }

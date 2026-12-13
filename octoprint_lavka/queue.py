@@ -4,6 +4,7 @@ import re
 import shutil
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from octoprint_lavka.pricing import (
     DEFAULT_SHIPPING_TEXT,
@@ -424,16 +425,66 @@ def stem(name):
 
 
 def status_label(order):
+    order = order or {}
+    if order.get("status") == "cancelled":
+        return "отменено"
+    if order.get("delivered_at"):
+        return "доставлено"
     if order.get("shipped_at") or order.get("status") == "shipped":
         return "отправлено"
     if order.get("paid_at"):
-        return "оплачено, ждёт отправки"
+        return "оплачено"
     return {
-        "new": "ждёт",
-        "printing": "печатается",
-        "done": "готово",
-        "cancelled": "отменено",
+        "new": "принят",
+        "printing": "отправлен в печать",
+        "done": "напечатан",
     }.get(order.get("status"), order.get("status") or "")
+
+
+def order_ref(order):
+    """Короткий номер для комментария к переводу. У старых заказов остаётся id."""
+    order = order or {}
+    try:
+        if str(order.get("number") or "").strip() != "":
+            return str(int(order.get("number")))
+    except (TypeError, ValueError):
+        pass
+    return str(order.get("id") or "")
+
+
+def _next_number(orders):
+    highest = 0
+    for order in orders:
+        try:
+            highest = max(highest, int(order.get("number") or 0))
+        except (TypeError, ValueError):
+            continue
+    return highest + 1
+
+
+def revolut_payment_url(base_url, total_eur, ref):
+    """Ссылка Revolut с суммой в центах и номером заказа в note. Чужой https не переписывается."""
+    raw = str(base_url or "").strip()
+    if not raw.startswith("https://"):
+        return ""
+    parts = urlparse(raw)
+    host = parts.netloc.lower()
+    if not host.endswith("revolut.me"):
+        return raw
+    try:
+        cents = int(round(float(total_eur) * 100))
+    except (TypeError, ValueError):
+        cents = 0
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if cents > 0:
+        query["amount"] = str(cents)
+        query["currency"] = "EUR"
+    note = str(ref or "").strip()
+    if note:
+        query["note"] = note[:40]
+    segs = [seg for seg in (parts.path or "").split("/") if seg]
+    path = "/" + segs[0] if segs else "/"
+    return urlunparse((parts.scheme, parts.netloc, path, "", urlencode(query), ""))
 
 
 def for_owner():
@@ -568,6 +619,7 @@ def add_order(
         open_count = sum(1 for item in orders if item.get("status") in ("new", "printing"))
         if open_count >= MAX_OPEN:
             raise ValueError("Очередь заполнена")
+        order["number"] = _next_number(orders)
         orders.append(order)
         return order
 
@@ -639,6 +691,7 @@ def duplicate_order_from_printing(
             except OSError:
                 pass
             raise ValueError("Очередь заполнена")
+        new_order["number"] = _next_number(orders)
         orders.append(new_order)
         return new_order
 
@@ -754,6 +807,39 @@ def order_is_paid(order):
 def order_is_shipped(order):
     order = order or {}
     return bool(order.get("shipped_at")) or order.get("status") == "shipped"
+
+
+def advance_order(order_id, step):
+    """paid после печати, shipped после оплаты, delivered после отправки."""
+    wanted = str(order_id or "").strip()
+    if step not in ("paid", "shipped", "delivered") or not wanted:
+        return None
+
+    def mutate(orders):
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        for order in orders:
+            if order.get("id") != wanted:
+                continue
+            if order.get("status") == "cancelled":
+                return None
+            if step == "paid":
+                if order.get("status") != "done" or order.get("paid_at"):
+                    return None
+                order["paid_at"] = now
+                order["payment_method"] = "transfer"
+                return dict(order)
+            if step == "shipped":
+                if not order.get("paid_at") or order.get("shipped_at"):
+                    return None
+                order["shipped_at"] = now
+                return dict(order)
+            if not order.get("shipped_at") or order.get("delivered_at"):
+                return None
+            order["delivered_at"] = now
+            return dict(order)
+        return None
+
+    return _with_queue(mutate)
 
 
 def order_owned_by(order, user_id, username):
@@ -919,23 +1005,39 @@ def queue_board(order_id=None, username="", chat_id=""):
             piece *= max(0.0, 1.0 - min(progress, 100.0) / 100.0)
         hours += piece
     position = None
+    matched = None
     wanted = str(order_id or "")
     uname = str(username or "").strip().lstrip("@").lower()
     linked = str(chat_id or "").strip()
     for index, item in enumerate(open_orders, 1):
         if wanted and item.get("id") == wanted:
             position = index
+            matched = item
             break
         contact = str(item.get("telegram") or "").strip().lstrip("@").lower()
         same_chat = linked and linked == str(item.get("chat_id") or "")
         same_name = uname and contact == uname
         if position is None and (same_chat or same_name):
             position = index
+            matched = item
+    if matched is None:
+        for item in list_orders():
+            if wanted and item.get("id") == wanted:
+                matched = item
+                break
+            contact = str(item.get("telegram") or "").strip().lstrip("@").lower()
+            same_chat = linked and linked == str(item.get("chat_id") or "")
+            same_name = uname and contact == uname
+            if same_chat or same_name:
+                matched = item
     return {
         "count": len(open_orders),
         "hours": round(hours, 1),
         "unknown": unknown,
         "position": position,
+        "ref": order_ref(matched) if matched else "",
+        "status_label": status_label(matched) if matched else "",
+        "paid": bool(matched and matched.get("paid_at")),
     }
 
 
@@ -977,6 +1079,10 @@ def place_message(order_id=None, username="", chat_id=""):
     lines = ["В очереди %d." % count, format_queue_wait(board)]
     if board.get("position"):
         lines.insert(0, "Ваш номер в очереди: %d." % int(board["position"]))
+    if board.get("ref"):
+        lines.insert(0, "Заказ %s: %s." % (board["ref"], board.get("status_label") or ""))
+        if not board.get("paid") and board.get("status_label") != "отменено":
+            lines.append("В комментарии к переводу напишите: %s." % board["ref"])
     return " ".join(lines), board
 
 

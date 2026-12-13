@@ -17,25 +17,27 @@ from octoprint_lavka.queue import (
     mark_order_paid,
     materials_for_public,
     order_owned_by,
+    order_ref,
     place_message,
     read_public_status,
+    revolut_payment_url,
     stars_checkout_error,
 )
 
 
-def stars_invoice_fields(chat_id, order_id, amount):
+def stars_invoice_fields(chat_id, order, amount):
     """Поля sendInvoice для XTR. Сумма — число звёзд, не центы: XTR нет в currencies.json."""
     stars = int(amount)
     if stars < 1:
         raise ValueError("Цена в звёздах ещё не задана")
-    oid = str(order_id or "").strip()
+    oid = str((order or {}).get("id") or "").strip()
     if not oid or len(oid.encode("utf-8")) > 128:
         raise ValueError("Некорректный заказ")
     start = "pay" + "".join(ch for ch in oid if ch.isalnum() or ch in "_-")[:50]
-    description = "Заказ %s. Оплата звёздами за готовую печать, перед отправкой." % oid
+    description = "Номер заказа %s. Оплата звёздами за готовую печать, перед отправкой." % order_ref(order)
     return {
         "chat_id": chat_id,
-        "title": "Печать готова",
+        "title": "Напечатан",
         "description": description[:255],
         "payload": oid,
         "provider_token": "",
@@ -280,8 +282,8 @@ class LavkaTelegramBot:
             "Стол, очередь и витрина уже напечатанного. Чужие имена и файлы не показываю.\n\n"
             "%s\n\n"
             "Свой номер в очереди виден здесь, если заказ оформлен с этим Telegram.\n"
-            "Когда печать готова, пришлю снимок, таймлапс и счёт: звёздами внутри Telegram "
-            "или ссылкой на перевод, если она задана.\n\n"
+            "Когда заказ напечатан, пришлю снимок, таймлапс и оплату. "
+            "В комментарии к переводу будет номер заказа.\n\n"
             "Кнопка меню открывает ту же страницу, что и сайт."
             % text,
             reply_markup=self.keyboard((user or {}).get("id")),
@@ -584,19 +586,23 @@ class LavkaTelegramBot:
         etype = event.get("type")
         payload = event.get("payload") or {}
         labels = {
-            "print_started": "Печать началась",
-            "print_paused": "Пауза",
-            "print_resumed": "Печать снова идёт",
-            "print_failed": "Ошибка печати",
-            "print_cancelled": "Печать отменена, заказ снова в очереди",
-            "print_done": "Печать готова",
+            "print_started": "отправлен в печать",
+            "print_paused": "пауза",
+            "print_resumed": "печать снова идёт",
+            "print_failed": "ошибка печати, снова принят",
+            "print_cancelled": "печать отменена, снова принят",
+            "print_done": "напечатан",
+            "order_paid": "оплачено",
+            "order_shipped": "отправлено",
+            "order_delivered": "доставлено",
         }
         if etype not in labels:
             return
-        admin_text = labels[etype]
+        ref = payload.get("number") or payload.get("order_id") or ""
+        admin_text = "Заказ %s: %s" % (ref, labels[etype]) if ref else labels[etype]
         who = payload.get("telegram") or ""
         if who:
-            admin_text += "\nЗаказ: %s" % who
+            admin_text += "\nTelegram: %s" % who
         chat = self.customer_chat(payload)
         if etype == "print_done" and payload.get("order_id") and not chat:
             admin_text += "\nСчёт не отправлен: клиент не нажимал /start."
@@ -613,13 +619,20 @@ class LavkaTelegramBot:
                 return
             if str(chat) == str(self.owner_id):
                 return
+            ref = payload.get("number") or ""
             if etype == "print_started":
-                self.send_text(chat, "Ваша модель встала на стол.")
+                self.send_text(chat, "Заказ %s отправлен в печать." % ref if ref else "Заказ отправлен в печать.")
                 self.send_snapshot(chat)
             elif etype == "print_failed":
-                self.send_text(chat, "Печать остановилась с ошибкой. Заказ снова в очереди.")
+                self.send_text(chat, "Печать остановилась с ошибкой. Заказ %s снова принят." % ref if ref else "Заказ снова принят.")
             elif etype == "print_cancelled":
-                self.send_text(chat, "Печать отменена. Заказ снова в очереди.")
+                self.send_text(chat, "Печать отменена. Заказ %s снова принят." % ref if ref else "Заказ снова принят.")
+            elif etype == "order_paid":
+                self.send_text(chat, "Заказ %s: оплачено. Дальше отправка." % ref if ref else "Оплачено. Дальше отправка.")
+            elif etype == "order_shipped":
+                self.send_text(chat, "Заказ %s отправлен." % ref if ref else "Заказ отправлен.")
+            elif etype == "order_delivered":
+                self.send_text(chat, "Заказ %s доставлен." % ref if ref else "Заказ доставлен.")
         except (RuntimeError, urllib.error.URLError, TimeoutError, OSError):
             pass
 
@@ -639,23 +652,30 @@ class LavkaTelegramBot:
             pay_url = ""
         if not pay_url.startswith("https://"):
             pay_url = ""
-        if stars >= 1:
-            text = (
-                "Печать готова. Перед отправкой можно оплатить звёздами Telegram: "
-                "счёт только на этот заказ. Условия: /terms. Вопрос: /paysupport."
+        ref = order_ref(order) if order else (order_id or "")
+        text = "Заказ %s напечатан." % ref if ref else "Заказ напечатан."
+        link = revolut_payment_url(pay_url, total, ref) if pay_url and money and ref else ""
+        if link:
+            text += (
+                "\nК переводу %s. В комментарии к платежу должно быть: %s\n%s"
+                % (money, ref, link)
             )
-        else:
-            text = "Печать готова."
-        if pay_url and money:
-            text += "\nПеревод %s: %s" % (money, pay_url)
+        elif pay_url and money and ref:
+            text += (
+                "\nК переводу %s. В комментарии к платежу напишите: %s\n%s"
+                % (money, ref, pay_url)
+            )
+        if stars >= 1:
+            text += "\nЛибо звёздами внутри Telegram. Условия: /terms. Вопрос: /paysupport."
         plain = customer_plain(order)
         if plain:
             text = text + "\n\n" + plain
-        markup = None
+        rows = []
+        if link:
+            rows.append([{"text": "Перевести %s" % money, "url": link}])
         if order_id and stars >= 1:
-            markup = {
-                "inline_keyboard": [[{"text": "Оплатить звёздами", "callback_data": "pay:" + order_id}]]
-            }
+            rows.append([{"text": "Оплатить звёздами", "callback_data": "pay:" + order_id}])
+        markup = {"inline_keyboard": rows} if rows else None
         self.send_text(chat, text, reply_markup=markup)
         self.send_snapshot(chat)
         self.send_timelapse(chat, payload.get("name") or "")
@@ -703,7 +723,7 @@ class LavkaTelegramBot:
                     pass
             return
         try:
-            fields = stars_invoice_fields(chat_id, order.get("id"), stars)
+            fields = stars_invoice_fields(chat_id, order, stars)
         except ValueError as exc:
             self.send_text(chat_id, str(exc))
             return

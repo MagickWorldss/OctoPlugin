@@ -192,6 +192,10 @@
     font-weight: normal;
 }
 
+.lavka-order .lavka-button {
+    margin: 8px 8px 0 0;
+}
+
 .lavka-order span {
     margin-left: 8px;
     color: #8a5a32;
