@@ -16,6 +16,9 @@ SHIPPING_OPTIONS = {
     "lp_m": {"label": "LP Express Lietuva, M", "price_eur": 3.60},
     "lp_l": {"label": "LP Express Lietuva, L", "price_eur": 4.55},
     "lp_xl": {"label": "LP Express Lietuva, XL", "price_eur": 6.95},
+    "lp_door_m": {"label": "LP Express до двери, XS–M", "price_eur": 8.99},
+    "lp_door_l": {"label": "LP Express до двери, L", "price_eur": 10.99},
+    "lp_door_xl": {"label": "LP Express до двери, XL", "price_eur": 12.99},
 }
 
 DEFAULT_PLASTICS = "PLA\nPETG"
@@ -109,15 +112,17 @@ def write_owner_user_id(value):
     path = _owner_id_path()
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(value)
-    os.chmod(path, 0o666)
+    os.chmod(path, 0o600)
 
 
 def write_bot_username(value):
     value = " ".join(str(value or "").split()).lstrip("@")[:64]
+    if not value:
+        return
     path = _bot_username_path()
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(value)
-    os.chmod(path, 0o666)
+    os.chmod(path, 0o644)
 
 
 def _parse_stock_lines(text, default):
@@ -321,6 +326,26 @@ def _validate_shipping(shipping_id):
     return key
 
 
+def _check_stock(plastic, color):
+    mats = materials_for_public()
+    plastics = {item.casefold(): item for item in mats.get("plastics") or []}
+    colors = {item.casefold(): item for item in mats.get("colors") or []}
+    chosen_plastic = " ".join(str(plastic or "").split())[:40]
+    chosen_color = " ".join(str(color or "").split())[:40]
+    if plastics and chosen_plastic.casefold() not in plastics:
+        raise ValueError("Этого пластика нет в наличии")
+    if colors and chosen_color.casefold() not in colors:
+        raise ValueError("Этого цвета нет в наличии")
+    return plastics.get(chosen_plastic.casefold(), chosen_plastic), colors.get(chosen_color.casefold(), chosen_color)
+
+
+def _place(shipping, address):
+    text = " ".join(str(address or "").split())[:200]
+    if shipping != "pickup" and len(text) < 3:
+        raise ValueError("Напишите город и постамат или адрес")
+    return text
+
+
 def add_order(
     original_name,
     telegram,
@@ -330,6 +355,8 @@ def add_order(
     color="",
     shipping="pickup",
     source_order_id="",
+    address="",
+    chat_id="",
 ):
     ext = os.path.splitext(original_name or "")[1].lower()
     if ext not in ALLOWED:
@@ -340,6 +367,9 @@ def add_order(
     if not contact or len(contact) > 64:
         raise ValueError("Напишите Telegram, куда ответить")
     ship = _validate_shipping(shipping)
+    plastic, color = _check_stock(plastic, color)
+    place = _place(ship, address)
+    linked = str(chat_id).strip() if str(chat_id).strip().isdigit() else ""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(original_name))[:80]
     stored = uuid.uuid4().hex[:10] + "_" + safe
     path = os.path.join(data_dir(), "uploads", stored)
@@ -352,11 +382,13 @@ def add_order(
         "stored_name": stored,
         "telegram": contact,
         "note": " ".join(str(note or "").split())[:280],
-        "plastic": " ".join(str(plastic or "").split())[:40],
-        "color": " ".join(str(color or "").split())[:40],
+        "plastic": plastic,
+        "color": color,
         "shipping": ship,
         "shipping_label": SHIPPING_OPTIONS[ship]["label"],
         "shipping_eur": SHIPPING_OPTIONS[ship]["price_eur"],
+        "address": place,
+        "chat_id": linked,
         "status": "new",
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "print_name": "",
@@ -380,10 +412,16 @@ def add_order(
         raise
 
 
-def duplicate_order_from_printing(telegram, note="", plastic="", color="", shipping="pickup"):
+def duplicate_order_from_printing(
+    telegram, note="", plastic="", color="", shipping="pickup", address="", chat_id=""
+):
     contact = _normalize_telegram(telegram)
     if not contact:
         raise ValueError("Напишите Telegram, куда ответить")
+    ship = _validate_shipping(shipping)
+    plastic, color = _check_stock(plastic, color)
+    place = _place(ship, address)
+    linked = str(chat_id).strip() if str(chat_id).strip().isdigit() else ""
 
     def mutate(orders):
         source = None
@@ -403,19 +441,20 @@ def duplicate_order_from_printing(telegram, note="", plastic="", color="", shipp
         new_stored = uuid.uuid4().hex[:10] + "_" + safe
         dst_path = os.path.join(data_dir(), "uploads", new_stored)
         shutil.copy2(src_path, dst_path)
-        os.chmod(dst_path, 0o644)
-        ship = _validate_shipping(shipping)
+        os.chmod(dst_path, 0o600)
         new_order = {
             "id": uuid.uuid4().hex[:8],
             "original_name": source.get("original_name") or "копия.stl",
             "stored_name": new_stored,
             "telegram": contact,
+            "chat_id": linked,
             "note": " ".join(str(note or "").split())[:280],
-            "plastic": " ".join(str(plastic or "").split())[:40] or source.get("plastic", ""),
-            "color": " ".join(str(color or "").split())[:40] or source.get("color", ""),
+            "plastic": plastic,
+            "color": color,
             "shipping": ship,
             "shipping_label": SHIPPING_OPTIONS[ship]["label"],
             "shipping_eur": SHIPPING_OPTIONS[ship]["price_eur"],
+            "address": place,
             "status": "new",
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "print_name": "",
@@ -430,6 +469,25 @@ def duplicate_order_from_printing(telegram, note="", plastic="", color="", shipp
             raise ValueError("Очередь заполнена")
         orders.append(new_order)
         return new_order
+
+    return _with_queue(mutate)
+
+
+def attach_chat(username, chat_id):
+    uname = str(username or "").strip().lstrip("@").lower()
+    if not uname or not str(chat_id).isdigit():
+        return []
+
+    def mutate(orders):
+        linked = []
+        for order in orders:
+            if order.get("chat_id"):
+                continue
+            contact = str(order.get("telegram") or "").strip().lstrip("@").lower()
+            if contact and contact == uname:
+                order["chat_id"] = str(int(chat_id))
+                linked.append(order)
+        return linked
 
     return _with_queue(mutate)
 

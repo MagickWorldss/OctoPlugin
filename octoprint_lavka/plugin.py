@@ -8,6 +8,7 @@ from octoprint_lavka.queue import (
     finish_print,
     for_owner,
     mark_printing,
+    find_printing_order,
     match_print,
     push_event,
     write_bot_username,
@@ -114,20 +115,16 @@ class LavkaPlugin(
         try:
             state = self._printer.get_state_id() or ""
             state_string = self._printer.get_state_string() or state
-            current = self._printer.get_current_job() or {}
-            progress = current.get("progress")
-            if progress is None:
-                progress = 0
-            fileinfo = current.get("file") or {}
-            filename = fileinfo.get("name") or ""
+            current = self._printer.get_current_data() or {}
+            completion = (current.get("progress") or {}).get("completion") or 0
             state_key = state[:1].upper() + state[1:].lower() if state else ""
             printing = state.lower() in ("printing", "paused")
             payload = {
                 "state": state or "offline",
                 "state_label": _STATE_LABELS.get(state_key, state_string or "—"),
-                "progress": round(float(progress or 0) * 100, 1),
-                "filename": os.path.basename(filename),
+                "progress": round(float(completion), 1),
                 "printing": printing,
+                "can_copy": bool(printing and find_printing_order()),
             }
             write_public_status(payload)
         except Exception:
@@ -162,31 +159,31 @@ class LavkaPlugin(
         if order:
             push_event("order_printing", {"order_id": order.get("id"), "telegram": order.get("telegram")})
 
+    def _event_payload(self, name, order):
+        order = order or {}
+        return {
+            "name": os.path.basename(name or ""),
+            "order_id": order.get("id"),
+            "telegram": order.get("telegram") or "",
+            "chat_id": order.get("chat_id") or "",
+        }
+
     def on_event(self, event, payload):
         name = (payload or {}).get("name") or ""
         self._refresh_public_status()
         if event == Events.PRINT_STARTED:
             order = match_print(name)
-            push_event(
-                "print_started",
-                {"name": name, "order_id": (order or {}).get("id"), "telegram": (order or {}).get("telegram")},
-            )
+            push_event("print_started", self._event_payload(name, order))
         elif event == Events.PRINT_DONE:
             order = finish_print(name, "done")
-            push_event(
-                "print_done",
-                {"name": name, "order_id": (order or {}).get("id"), "telegram": (order or {}).get("telegram")},
-            )
+            push_event("print_done", self._event_payload(name, order))
         elif event == Events.PRINT_FAILED:
             order = finish_print(name, "new")
-            push_event("print_failed", {"name": name})
+            push_event("print_failed", self._event_payload(name, order))
         elif event == Events.PRINT_CANCELLED:
-            order = finish_print(name, "cancelled")
-            push_event(
-                "print_cancelled",
-                {"name": name, "order_id": (order or {}).get("id"), "telegram": (order or {}).get("telegram")},
-            )
+            order = finish_print(name, "new")
+            push_event("print_cancelled", self._event_payload(name, order))
         elif event == Events.PRINT_PAUSED:
-            push_event("print_paused", {"name": name})
+            push_event("print_paused", self._event_payload(name, find_printing_order()))
         elif event == Events.PRINT_RESUMED:
-            push_event("print_resumed", {"name": name})
+            push_event("print_resumed", self._event_payload(name, find_printing_order()))

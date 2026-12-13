@@ -90,10 +90,9 @@ def page(message="", show_want_same=False):
     printing = bool(status.get("printing"))
     overlay = html.escape(status.get("state_label") or "—")
     progress = html.escape(str(status.get("progress") or 0))
-    fname = html.escape(status.get("filename") or "")
     want_btn = ""
-    if printing or show_want_same:
-        want_btn = '<button type="button" class="secondary" id="want-open">Хочу такое же</button>'
+    if printing or status.get("can_copy") or show_want_same:
+        want_btn = '<button type="button" class="secondary" id="want-open">Хочу себе такое</button>'
     plastics = _select_options(mats["plastics"], "plastic")
     colors = _select_options(mats["colors"], "color")
     shipping = _shipping_select()
@@ -148,7 +147,6 @@ def page(message="", show_want_same=False):
   <div class="overlay" id="status-overlay">
     <span><strong id="st-state">{overlay}</strong></span>
     <span id="st-progress">{progress}%</span>
-    <span id="st-file">{fname}</span>
   </div>
 </div>
 <div class="actions">{want_btn}</div>
@@ -165,6 +163,8 @@ def page(message="", show_want_same=False):
   <label for="shipping">Доставка</label>
   {shipping}
   {ship_hint}
+  <label for="address">Город и постамат или адрес</label>
+  <input id="address" name="address" type="text" maxlength="200" placeholder="для самовывоза можно пусто">
   <label for="telegram">Telegram, куда написать</label>
   <input id="telegram" name="telegram" type="text" maxlength="64" placeholder="@name" required>
   <label for="note">Комментарий</label>
@@ -173,7 +173,7 @@ def page(message="", show_want_same=False):
 </form>
 <dialog id="want-dialog">
   <form method="post" action="/want-same">
-    <h2>Хочу такое же</h2>
+    <h2>Хочу себе такое</h2>
     <p class="muted">Скопируем модель из того, что сейчас печатается, в очередь под вашим заказом.</p>
     <label for="w-plastic">Пластик</label>
     {w_plastics}
@@ -181,6 +181,8 @@ def page(message="", show_want_same=False):
     {w_colors}
     <label for="w-shipping">Доставка</label>
     {w_shipping}
+    <label for="w-address">Город и постамат или адрес</label>
+    <input id="w-address" name="address" type="text" maxlength="200" placeholder="для самовывоза можно пусто">
     <label for="w-telegram">Telegram</label>
     <input id="w-telegram" name="telegram" type="text" maxlength="64" placeholder="@name" required>
     <label for="w-note">Комментарий</label>
@@ -204,10 +206,9 @@ def page(message="", show_want_same=False):
       fetch("/api/status").then(function (r) {{ return r.json(); }}).then(function (s) {{
         document.getElementById("st-state").textContent = s.state_label || "—";
         document.getElementById("st-progress").textContent = (s.progress || 0) + "%";
-        document.getElementById("st-file").textContent = s.filename || "";
         var btn = document.getElementById("want-open");
         if (btn) {{
-          btn.style.display = s.printing ? "inline-block" : "none";
+          btn.style.display = (s.printing || s.can_copy) ? "inline-block" : "none";
         }}
       }}).catch(function () {{}});
     }}
@@ -272,7 +273,9 @@ class Handler(BaseHTTPRequestHandler):
             self._html(page())
             return
         if path == "/api/status":
-            self._json(read_public_status())
+            status = dict(read_public_status())
+            status.pop("filename", None)
+            self._json(status)
             return
         if path == "/api/materials":
             self._json(materials_for_public())
@@ -327,6 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                     fields.get("plastic", ""),
                     fields.get("color", ""),
                     fields.get("shipping", "pickup"),
+                    fields.get("address", ""),
                 )
             except ValueError as exc:
                 self._html(page(str(exc), show_want_same=True), 400)
@@ -355,6 +359,7 @@ class Handler(BaseHTTPRequestHandler):
                 fields.get("plastic", ""),
                 fields.get("color", ""),
                 fields.get("shipping", "pickup"),
+                address=fields.get("address", ""),
             )
         except ValueError as exc:
             self._html(page(str(exc)), 400)

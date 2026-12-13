@@ -5,3 +5,6 @@ __pycache__/
 dist/
 build/
 .venv/
+telegram.env
+admin_id
+owner_user_id.txt

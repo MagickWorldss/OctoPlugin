@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Telegram-бот Лавки: админ и заказчики. Без токена завершается с кодом 0."""
+"""Telegram-бот Лавки. Токен читается из lavka-data/telegram.env и в репозиторий не входит."""
 
 import json
 import os
@@ -8,20 +8,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-POLL_TIMEOUT = 50
+from octoprint_lavka.queue import (
+    attach_chat,
+    duplicate_order_from_printing,
+    find_printing_order,
+    materials_for_public,
+    read_public_status,
+)
+
+POLL_TIMEOUT = 20
 API_ROOT = "https://api.telegram.org/bot{token}/{method}"
 OCTO_BASE = "http://127.0.0.1:5000"
 WEBCAM_SNAPSHOT = "http://127.0.0.1:5000/webcam/?action=snapshot"
-
-STATE_PATH = os.path.join(
-    os.environ.get("LAVKA_DATA", "/opt/stacks/octoprint/lavka-data"), "telegram_state.json"
-)
-USERS_PATH = os.path.join(
-    os.environ.get("LAVKA_DATA", "/opt/stacks/octoprint/lavka-data"), "telegram_users.json"
-)
-EVENTS_PATH = os.path.join(
-    os.environ.get("LAVKA_DATA", "/opt/stacks/octoprint/lavka-data"), "events.json"
-)
 TOKEN_FILE = os.environ.get(
     "LAVKA_TELEGRAM_TOKEN_FILE", "/opt/stacks/octoprint/lavka-data/telegram.env"
 )
@@ -33,45 +31,49 @@ def _data_dir():
     return os.environ.get("LAVKA_DATA", "/opt/stacks/octoprint/lavka-data")
 
 
+def _state_path():
+    return os.path.join(_data_dir(), "telegram_state.json")
+
+
+def _users_path():
+    return os.path.join(_data_dir(), "telegram_users.json")
+
+
+def _events_path():
+    return os.path.join(_data_dir(), "events.json")
+
+
 def read_token():
-    direct = os.environ.get("LAVKA_TELEGRAM_TOKEN", "").strip()
+    direct = os.environ.get("LAVKA_TELEGRAM_TOKEN", "").strip() or os.environ.get("LAVKA_BOT_TOKEN", "").strip()
     if direct:
         return direct
-    path = TOKEN_FILE
-    if not os.path.isfile(path):
-        alt = os.path.join(_data_dir(), "telegram.env")
-        if os.path.isfile(alt):
-            path = alt
-        else:
-            return ""
+    path = TOKEN_FILE if os.path.isfile(TOKEN_FILE) else os.path.join(_data_dir(), "telegram.env")
     try:
         with open(path, encoding="utf-8") as handle:
             for line in handle:
                 line = line.strip()
-                if line.startswith("LAVKA_TELEGRAM_TOKEN="):
+                if line.startswith("LAVKA_TELEGRAM_TOKEN=") or line.startswith("BOT_TOKEN="):
                     return line.split("=", 1)[1].strip()
-                if line and not line.startswith("#") and "=" not in line:
-                    return line
     except OSError:
-        pass
+        return ""
     return ""
 
 
 def read_owner_id():
-    owner_file = os.path.join(_data_dir(), "owner_user_id.txt")
-    try:
-        with open(owner_file, encoding="utf-8") as handle:
-            value = handle.read().strip()
-            if value:
-                return value
-    except OSError:
-        pass
+    for path in (os.path.join(_data_dir(), "owner_user_id.txt"), os.path.join(_data_dir(), "admin_id")):
+        try:
+            value = open(path, encoding="utf-8").read().strip()
+        except OSError:
+            value = ""
+        if value.isdigit():
+            return value
     try:
         with open(SECRETUTKA_ENV, encoding="utf-8") as handle:
             for line in handle:
-                line = line.strip()
                 if line.startswith("OWNER_USER_ID="):
-                    return line.split("=", 1)[1].strip()
+                    value = line.split("=", 1)[1].strip().strip("\"'")
+                    if value.isdigit():
+                        return value
     except OSError:
         pass
     return ""
@@ -85,13 +87,20 @@ def read_octoprint_key():
                 if line.startswith("api:"):
                     in_api = True
                     continue
-                if in_api and line.startswith(" ") and "key:" in line:
-                    return line.split(":", 1)[1].strip()
+                if in_api and line.startswith(" ") and line.strip().startswith("key:"):
+                    return line.split(":", 1)[1].strip().strip("\"'")
                 if in_api and line and not line.startswith(" "):
                     break
     except OSError:
         pass
     return ""
+
+
+def read_public_url():
+    try:
+        return open(os.path.join(_data_dir(), "public_url.txt"), encoding="utf-8").read().strip()
+    except OSError:
+        return ""
 
 
 def _load_json(path, default):
@@ -107,7 +116,14 @@ def _save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
-    os.chmod(path, 0o600 if "token" not in path else 0o600)
+    os.chmod(path, 0o600)
+
+
+def _contact(user):
+    username = (user or {}).get("username") or ""
+    if username:
+        return "@" + username
+    return "id" + str((user or {}).get("id") or "")
 
 
 class LavkaTelegramBot:
@@ -116,21 +132,23 @@ class LavkaTelegramBot:
         self.owner_id = read_owner_id()
         self.octo_key = read_octoprint_key()
         self.offset = 0
-        state = _load_json(STATE_PATH, {})
+        self.drafts = {}
+        state = _load_json(_state_path(), {})
+        events = _load_json(_events_path(), [])
         if "last_event_index" in state:
-            self.last_event_index = int(state.get("last_event_index", 0))
+            self.last_event_index = int(state.get("last_event_index") or 0)
         else:
-            events = _load_json(EVENTS_PATH, [])
             self.last_event_index = len(events) if isinstance(events, list) else 0
+
+    def _safe(self, error):
+        return str(error).replace(self.token, "***")
 
     def api(self, method, payload=None, files=None):
         url = API_ROOT.format(token=self.token, method=method)
         if files:
-            boundary = "----LavkaBoundary"
+            boundary = "----LavkaBoundary7f3c"
             body = b""
             for key, value in (payload or {}).items():
-                if value is None:
-                    continue
                 body += (
                     ("--%s\r\n" % boundary).encode()
                     + ('Content-Disposition: form-data; name="%s"\r\n\r\n' % key).encode()
@@ -140,9 +158,7 @@ class LavkaTelegramBot:
             for key, (fname, content, ctype) in files.items():
                 body += (
                     ("--%s\r\n" % boundary).encode()
-                    + (
-                        'Content-Disposition: form-data; name="%s"; filename="%s"\r\n' % (key, fname)
-                    ).encode()
+                    + ('Content-Disposition: form-data; name="%s"; filename="%s"\r\n' % (key, fname)).encode()
                     + ("Content-Type: %s\r\n\r\n" % ctype).encode()
                     + content
                     + b"\r\n"
@@ -154,206 +170,430 @@ class LavkaTelegramBot:
         else:
             data = urllib.parse.urlencode(payload or {}).encode("utf-8")
             req = urllib.request.Request(url, data=data)
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            raw = resp.read().decode("utf-8")
-        parsed = json.loads(raw)
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
         if not parsed.get("ok"):
             raise RuntimeError(parsed.get("description") or "telegram error")
         return parsed.get("result")
 
-    def octo(self, path, command=None):
-        if not self.octo_key:
-            return None
-        url = OCTO_BASE + path
-        headers = {"X-Api-Key": self.octo_key}
-        if command:
-            data = json.dumps({"command": command}).encode("utf-8")
-            req = urllib.request.Request(
-                url, data=data, headers={**headers, "Content-Type": "application/json"}
-            )
-        else:
-            req = urllib.request.Request(url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-            return None
-
     def remember_user(self, user):
-        if not user:
+        if not user or not user.get("id"):
             return
-        users = _load_json(USERS_PATH, {})
+        users = _load_json(_users_path(), {})
         uid = str(user.get("id"))
         row = users.get(uid) or {}
         row.update(
             {
                 "id": user.get("id"),
-                "username": user.get("username") or row.get("username"),
+                "username": user.get("username") or row.get("username") or "",
                 "first_name": user.get("first_name") or "",
                 "last_seen": int(time.time()),
                 "started": True,
             }
         )
         users[uid] = row
-        _save_json(USERS_PATH, users)
+        _save_json(_users_path(), users)
+        if user.get("username"):
+            attach_chat(user.get("username"), user.get("id"))
 
     def chat_id_for_telegram(self, handle):
         handle = (handle or "").strip().lstrip("@").lower()
         if not handle:
             return None
-        users = _load_json(USERS_PATH, {})
+        users = _load_json(_users_path(), {})
         for row in users.values():
-            un = (row.get("username") or "").lower()
-            if un and un == handle:
+            if (row.get("username") or "").lower() == handle:
                 return row.get("id")
         return None
 
     def send_text(self, chat_id, text, reply_markup=None):
-        payload = {"chat_id": chat_id, "text": text}
+        payload = {"chat_id": chat_id, "text": text[:4000]}
         if reply_markup:
-            payload["reply_markup"] = json.dumps(reply_markup)
+            payload["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
         return self.api("sendMessage", payload)
 
-    def send_photo_url(self, chat_id, caption):
-        try:
-            with urllib.request.urlopen(WEBCAM_SNAPSHOT, timeout=15) as resp:
-                data = resp.read()
-        except (urllib.error.URLError, TimeoutError):
-            self.send_text(chat_id, caption + "\n(снимок сейчас недоступен)")
-            return
+    def send_photo_bytes(self, chat_id, caption, data):
         self.api(
             "sendPhoto",
-            {"chat_id": chat_id, "caption": caption[:1024]},
+            {"chat_id": chat_id, "caption": caption[:1000]},
             files={"photo": ("snap.jpg", data, "image/jpeg")},
         )
 
-    def admin_keyboard(self):
-        return {
-            "inline_keyboard": [
+    def snapshot(self):
+        with urllib.request.urlopen(WEBCAM_SNAPSHOT, timeout=15) as resp:
+            return resp.read()
+
+    def keyboard(self, user_id):
+        rows = [
+            [
+                {"text": "Статус", "callback_data": "status"},
+                {"text": "Снимок", "callback_data": "shot"},
+            ],
+            [{"text": "Хочу себе такое", "callback_data": "want"}],
+        ]
+        url = read_public_url()
+        if url.startswith("https://"):
+            rows.insert(1, [{"text": "Смотреть стол", "url": url}])
+        if str(user_id) == str(self.owner_id):
+            rows.append(
                 [
                     {"text": "Пауза", "callback_data": "pause"},
                     {"text": "Продолжить", "callback_data": "resume"},
                     {"text": "Отмена", "callback_data": "cancel"},
                 ]
-            ]
+            )
+        return {"inline_keyboard": rows}
+
+    def welcome(self, chat_id, user_id):
+        self.send_text(
+            chat_id,
+            "Здесь видно, что происходит на столе, без чужих заказов и контактов.\n\n"
+            "Когда оставите модель на сайте и укажете этот же Telegram, я напишу, "
+            "что печать началась и что она готова, и пришлю снимок и таймлапс.\n\n"
+            "Если на столе печатается чужая модель и она понравилась — «Хочу себе такое» "
+            "поставит такую же в очередь.\n\n"
+            "Живое видео открывается кнопкой «Смотреть стол».",
+            reply_markup=self.keyboard(user_id),
+        )
+
+    def status_text(self):
+        status = read_public_status()
+        label = status.get("state_label") or "нет данных"
+        if status.get("printing"):
+            return "Стол: %s. Чужие имена и очередь не показываю." % label
+        return "Стол: %s." % label
+
+    def send_snapshot(self, chat_id):
+        try:
+            data = self.snapshot()
+        except (urllib.error.URLError, TimeoutError, OSError):
+            self.send_text(chat_id, "Камера сейчас недоступна.")
+            return
+        self.send_photo_bytes(chat_id, "Стол", data)
+
+    def octo_post(self, path, payload):
+        if not self.octo_key:
+            return False
+        req = urllib.request.Request(
+            OCTO_BASE + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"X-Api-Key": self.octo_key, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+                return 200 <= getattr(resp, "status", 200) < 300
+        except urllib.error.HTTPError as exc:
+            return exc.code in (200, 204)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return False
+
+    def octo_job_command(self, chat_id, command):
+        bodies = {
+            "pause": {"command": "pause", "action": "pause"},
+            "resume": {"command": "pause", "action": "resume"},
+            "cancel": {"command": "cancel"},
         }
+        if command not in bodies:
+            return
+        if not self.octo_key:
+            self.send_text(chat_id, "Ключ OctoPrint не прочитался, команда не ушла.")
+            return
+        if self.octo_post("/api/job", bodies[command]):
+            self.send_text(chat_id, "Команда принята.")
+            return
+        self.send_text(chat_id, "Принтер не принял команду. Сейчас, возможно, нечего ставить на паузу.")
+
+    def choices(self, chat_id, title, prefix, options):
+        rows = []
+        row = []
+        for index, name in enumerate(options):
+            row.append({"text": str(name)[:40], "callback_data": "%s:%s" % (prefix, index)})
+            if len(row) == 2:
+                rows.append(row)
+                row = []
+        if row:
+            rows.append(row)
+        self.send_text(chat_id, title, {"inline_keyboard": rows})
+
+    def begin_want(self, chat_id, user):
+        status = read_public_status()
+        order = find_printing_order()
+        if not status.get("printing") and not status.get("can_copy"):
+            self.send_text(chat_id, "Сейчас на столе не из чего повторить заказ. Свой STL можно оставить на сайте.")
+            return
+        if not order or not order.get("stored_name"):
+            self.send_text(chat_id, "Эта печать начата не из очереди, файл повторить нельзя.")
+            return
+        mats = materials_for_public()
+        self.drafts[chat_id] = {"user": user, "options": mats.get("plastics") or []}
+        self.choices(chat_id, "Какой пластик?", "wp", self.drafts[chat_id]["options"])
+
+    def finish_want(self, chat_id, address=""):
+        draft = self.drafts.get(chat_id) or {}
+        user = draft.get("user") or {}
+        try:
+            duplicate_order_from_printing(
+                _contact(user),
+                "Хочу себе такое",
+                draft.get("plastic", ""),
+                draft.get("color", ""),
+                draft.get("shipping", "pickup"),
+                address,
+                user.get("id") or "",
+            )
+        except ValueError as exc:
+            self.send_text(chat_id, str(exc))
+            return
+        self.drafts.pop(chat_id, None)
+        self.send_text(
+            chat_id,
+            "Такая же модель в очереди. Напишу, когда начнём печатать именно её, и когда будет готова.",
+            reply_markup=self.keyboard(user.get("id")),
+        )
+
+    def handle_want_choice(self, chat_id, user, data):
+        draft = self.drafts.get(chat_id)
+        if not draft or ":" not in data:
+            self.begin_want(chat_id, user)
+            return
+        prefix, raw_index = data.split(":", 1)
+        if not raw_index.isdigit():
+            return
+        index = int(raw_index)
+        options = draft.get("options") or []
+        if index >= len(options):
+            return
+        if prefix == "wp":
+            draft["plastic"] = options[index]
+            colors = materials_for_public().get("colors") or []
+            draft["options"] = colors
+            self.choices(chat_id, "Какой цвет?", "wc", colors)
+            return
+        if prefix == "wc":
+            draft["color"] = options[index]
+            ships = materials_for_public().get("shipping") or []
+            draft["ships"] = ships
+            draft["options"] = ships
+            labels = []
+            for row in ships:
+                price = row.get("price_eur") or 0
+                price_s = "0 €" if price <= 0 else ("~%s €" % price)
+                labels.append("%s — %s" % (row.get("label"), price_s))
+            draft["labels"] = labels
+            self.choices(chat_id, "Куда отправить? Цены LP Express приблизительные.", "ws", labels)
+            return
+        if prefix == "ws":
+            ships = draft.get("ships") or []
+            if index >= len(ships):
+                return
+            chosen = ships[index]
+            draft["shipping"] = chosen.get("id") or "pickup"
+            if float(chosen.get("price_eur") or 0) > 0:
+                draft["step"] = "address"
+                self.send_text(chat_id, "Напишите город и номер постамата или адрес.")
+                return
+            self.finish_want(chat_id, "")
 
     def handle_update(self, update):
         if "callback_query" in update:
             self.handle_callback(update["callback_query"])
             return
-        message = update.get("message") or update.get("edited_message")
-        if not message:
-            return
+        message = update.get("message") or {}
         user = message.get("from") or {}
-        chat_id = message.get("chat", {}).get("id")
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
         text = (message.get("text") or "").strip()
+        if not chat_id:
+            return
         if text.startswith("/start"):
             self.remember_user(user)
-            self.send_text(
-                chat_id,
-                "Вы подписаны на уведомления Лавки. Когда оформите заказ на сайте, укажите тот же @ник.",
-            )
+            self.drafts.pop(chat_id, None)
+            self.welcome(chat_id, user.get("id"))
+            return
+        draft = self.drafts.get(chat_id)
+        if draft and draft.get("step") == "address" and text and not text.startswith("/"):
+            self.finish_want(chat_id, text)
             return
         if str(user.get("id")) == str(self.owner_id) and text in ("/pause", "/resume", "/cancel"):
-            cmd = text.lstrip("/")
-            self.octo_job_command(chat_id, cmd)
+            self.octo_job_command(chat_id, text.lstrip("/"))
             return
-        if str(user.get("id")) == str(self.owner_id):
-            self.send_text(chat_id, "Команды: /pause /resume /cancel или кнопки в уведомлениях.")
+        if text.startswith("/status"):
+            self.send_text(chat_id, self.status_text(), reply_markup=self.keyboard(user.get("id")))
+            return
+        if text.startswith("/photo"):
+            self.send_snapshot(chat_id)
+            return
+        self.send_text(chat_id, "Кнопки ниже. Если их не видно — нажмите /start.", reply_markup=self.keyboard(user.get("id")))
 
     def handle_callback(self, query):
         user = query.get("from") or {}
-        if str(user.get("id")) != str(self.owner_id):
-            self.api("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Только хозяин"})
-            return
         data = (query.get("data") or "").strip()
-        chat_id = query.get("message", {}).get("chat", {}).get("id")
+        chat_id = (query.get("message") or {}).get("chat", {}).get("id")
         self.api("answerCallbackQuery", {"callback_query_id": query.get("id")})
+        if not chat_id:
+            return
+        self.remember_user(user)
         if data in ("pause", "resume", "cancel"):
+            if str(user.get("id")) != str(self.owner_id):
+                self.send_text(chat_id, "Пауза и отмена только у мастерской.")
+                return
             self.octo_job_command(chat_id, data)
-
-    def octo_job_command(self, chat_id, command):
-        result = self.octo("/api/job", command=command)
-        if result is None:
-            self.send_text(chat_id, "Не удалось отправить команду в OctoPrint")
             return
-        state = (result.get("state") or command).capitalize()
-        self.send_text(chat_id, "Команда «%s» отправлена (%s)." % (command, state))
-
-    def poll_events(self):
-        events = _load_json(EVENTS_PATH, [])
-        if not isinstance(events, list):
+        if data == "status":
+            self.send_text(chat_id, self.status_text(), reply_markup=self.keyboard(user.get("id")))
             return
-        if self.last_event_index > len(events):
-            self.last_event_index = len(events)
-        for row in events[self.last_event_index :]:
-            self.dispatch_event(row)
-        self.last_event_index = len(events)
-        _save_json(STATE_PATH, {"last_event_index": self.last_event_index})
+        if data == "shot":
+            self.send_snapshot(chat_id)
+            return
+        if data == "want":
+            self.begin_want(chat_id, user)
+            return
+        if data.split(":", 1)[0] in ("wp", "wc", "ws"):
+            self.handle_want_choice(chat_id, user, data)
+
+    def find_timelapse(self, print_name):
+        stem = os.path.splitext(os.path.basename(print_name or ""))[0].lower()
+        newest = None
+        roots = [
+            os.path.join(_data_dir(), "..", "timelapse"),
+            "/opt/stacks/octoprint/timelapse",
+            "/opt/stacks/octoprint/data/timelapse",
+            "/opt/stacks/octoprint/octoprint/timelapse",
+        ]
+        now = time.time()
+        for root in roots:
+            if not os.path.isdir(root):
+                continue
+            for dirpath, _, files in os.walk(root):
+                for name in files:
+                    if not name.lower().endswith((".mp4", ".mpg", ".mpeg")):
+                        continue
+                    if stem and stem not in name.lower():
+                        continue
+                    path = os.path.join(dirpath, name)
+                    try:
+                        stamp = os.path.getmtime(path)
+                    except OSError:
+                        continue
+                    if now - stamp > 6 * 3600:
+                        continue
+                    if newest is None or stamp > newest[0]:
+                        newest = (stamp, path)
+        return newest[1] if newest else ""
+
+    def send_timelapse(self, chat_id, print_name):
+        path = self.find_timelapse(print_name)
+        if not path:
+            self.send_text(chat_id, "Таймлапс ещё не готов.")
+            return
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return
+        if size > 45 * 1024 * 1024:
+            self.send_text(chat_id, "Таймлапс слишком большой для Telegram, он остался на сервере.")
+            return
+        with open(path, "rb") as handle:
+            data = handle.read()
+        self.api(
+            "sendVideo",
+            {"chat_id": chat_id, "caption": "Таймлапс"},
+            files={"video": (os.path.basename(path), data, "video/mp4")},
+        )
+
+    def customer_chat(self, payload):
+        chat_id = str(payload.get("chat_id") or "")
+        if chat_id.isdigit():
+            return int(chat_id)
+        found = self.chat_id_for_telegram(payload.get("telegram"))
+        return int(found) if str(found or "").isdigit() or isinstance(found, int) else None
 
     def dispatch_event(self, event):
         etype = event.get("type")
         payload = event.get("payload") or {}
-        label = {
-            "print_started": "▶️ Печать началась: %s" % payload.get("name", ""),
-            "print_paused": "⏸ Пауза: %s" % payload.get("name", ""),
-            "print_resumed": "▶️ Снова печать: %s" % payload.get("name", ""),
-            "print_failed": "⚠️ Ошибка печати: %s" % payload.get("name", ""),
-            "print_cancelled": "⛔ Отмена: %s" % payload.get("name", ""),
-            "print_done": "✅ Готово: %s" % payload.get("name", ""),
-        }.get(etype)
-        if not label:
+        labels = {
+            "print_started": "Печать началась",
+            "print_paused": "Пауза",
+            "print_resumed": "Печать снова идёт",
+            "print_failed": "Ошибка печати",
+            "print_cancelled": "Печать отменена, заказ снова в очереди",
+            "print_done": "Печать готова",
+        }
+        if etype not in labels:
             return
+        admin_text = labels[etype]
+        who = payload.get("telegram") or ""
+        if who:
+            admin_text += "\nЗаказ: %s" % who
         if self.owner_id:
             try:
-                self.send_text(int(self.owner_id), label, reply_markup=self.admin_keyboard())
-            except (ValueError, RuntimeError):
+                self.send_text(int(self.owner_id), admin_text, reply_markup=self.keyboard(self.owner_id))
+            except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
                 pass
-        telegram = payload.get("telegram")
-        if telegram:
-            chat = self.chat_id_for_telegram(telegram)
-            if chat:
-                if etype == "print_started":
-                    self.send_text(chat, "Ваш заказ пошёл в печать. Скоро пришлю снимок со стола.")
-                    self.send_photo_url(chat, "Снимок стола")
-                elif etype == "print_done":
-                    self.send_text(
-                        chat,
-                        "Печать готово. Если нужна доставка — ответим вручную; таймлапс можно собрать позже по запросу.",
-                    )
-                    self.send_photo_url(chat, "Готово")
-                elif etype == "print_cancelled":
-                    self.send_text(chat, "Печать отменена. Напишите мастерской, если нужна помощь.")
+        chat = self.customer_chat(payload)
+        if not chat or str(chat) == str(self.owner_id):
+            return
+        try:
+            if etype == "print_started":
+                self.send_text(chat, "Ваша модель встала на стол.")
+                self.send_snapshot(chat)
+            elif etype == "print_done":
+                self.send_text(chat, "Печать готова. Оплата будет после печати, перед отправкой.")
+                self.send_snapshot(chat)
+                self.send_timelapse(chat, payload.get("name") or "")
+            elif etype == "print_failed":
+                self.send_text(chat, "Печать остановилась с ошибкой. Заказ снова в очереди.")
+            elif etype == "print_cancelled":
+                self.send_text(chat, "Печать отменена. Заказ снова в очереди.")
+        except (RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+            pass
+
+    def poll_events(self):
+        events = _load_json(_events_path(), [])
+        if not isinstance(events, list):
+            return
+        if self.last_event_index > len(events):
+            self.last_event_index = 0
+        for row in events[self.last_event_index :]:
+            self.dispatch_event(row)
+        self.last_event_index = len(events)
+        _save_json(_state_path(), {"last_event_index": self.last_event_index})
 
     def run(self):
         while True:
             try:
                 result = self.api(
                     "getUpdates",
-                    {"timeout": POLL_TIMEOUT, "offset": self.offset, "allowed_updates": json.dumps(["message", "callback_query"])},
+                    {
+                        "timeout": POLL_TIMEOUT,
+                        "offset": self.offset,
+                        "allowed_updates": json.dumps(["message", "callback_query"]),
+                    },
                 )
-            except Exception:
+            except Exception as exc:
+                print("telegram:", self._safe(exc), flush=True)
                 time.sleep(3)
                 continue
             for update in result or []:
                 self.offset = max(self.offset, int(update.get("update_id", 0)) + 1)
                 try:
                     self.handle_update(update)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    print("update:", self._safe(exc), flush=True)
             try:
                 self.poll_events()
-            except Exception:
-                pass
+            except Exception as exc:
+                print("events:", self._safe(exc), flush=True)
 
 
 def main():
     token = read_token()
     if not token:
+        print("нет токена, бот не запущен", flush=True)
         return
-    bot = LavkaTelegramBot(token)
-    bot.run()
+    LavkaTelegramBot(token).run()
 
 
 if __name__ == "__main__":

@@ -32,13 +32,14 @@
         <label class="control-label" for="lavka-plastics">Пластики</label>
         <div class="controls">
             <textarea id="lavka-plastics" class="input-block-level" rows="4" data-bind="value: settings.plugins.lavka.plastics_text"></textarea>
-            <span class="help-block">Одна строка — один вариант. Строка с «- » или «#» — нет в наличии на витрине.</span>
+            <span class="help-block">Одна строка — один вариант. Строка с «- » или «#» — нет в наличии. Можно дописывать свои: прозрачный кристалл, хамелеон.</span>
         </div>
     </div>
     <div class="control-group">
         <label class="control-label" for="lavka-colors">Цвета</label>
         <div class="controls">
             <textarea id="lavka-colors" class="input-block-level" rows="5" data-bind="value: settings.plugins.lavka.colors_text"></textarea>
+            <span class="help-block">Свои названия цветов пишите отдельными строками. Минус в начале прячет цвет с витрины.</span>
         </div>
     </div>
     <div class="control-group">
