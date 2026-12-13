@@ -1,108 +1,129 @@
-<h3>Лавка</h3>
+<h3>Lavka</h3>
 <form class="form-horizontal" onsubmit="return false;">
     <div class="control-group">
-        <label class="control-label" for="lavka-display-name">Название у вас</label>
+        <label class="control-label" for="lavka-ui-language">Language</label>
+        <div class="controls">
+            <select id="lavka-ui-language" data-bind="value: settings.plugins.lavka.ui_language">
+                <option value="en">English</option>
+                <option value="lt">Lietuvių</option>
+                <option value="ru">Русский</option>
+            </select>
+            <span class="help-block">This tab only. The public page has its own EN / LT / RU switch. The bot follows Telegram, or /lang en.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-show-tab">Navbar</label>
+        <div class="controls">
+            <label class="checkbox">
+                <input type="checkbox" id="lavka-show-tab" data-bind="checked: settings.plugins.lavka.show_navbar_tab">
+                Show this tab in the OctoPrint navbar
+            </label>
+            <span class="help-block">The printed catalog is the first block on the Lavka tab. Uncheck this to hide the tab from the navbar. The catalog stays in this tab, so leave the tab visible while you upload photos.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-display-name">Name on this printer</label>
         <div class="controls">
             <input type="text" id="lavka-display-name" class="input-block-level" data-bind="value: settings.plugins.lavka.display_name">
-            <span class="help-block">Так называются вкладка и публичная страница (например Smokier-House). В репозитории проект остаётся «Лавка».</span>
+            <span class="help-block">Tab name and public page title, for example Smokier-House. The repository stays Lavka.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-bot-username">Telegram-бот</label>
+        <label class="control-label" for="lavka-bot-username">Telegram bot</label>
         <div class="controls">
             <input type="text" id="lavka-bot-username" class="input-block-level" data-bind="value: settings.plugins.lavka.bot_username" placeholder="MyLavkaBot">
-            <span class="help-block">Имя без @ — для ссылки на публичной странице. Токен бота — ниже; после сохранения пишется в lavka-data/telegram.env (не в git).</span>
+            <span class="help-block">Name without @, for the public page link. The token below is written to lavka-data/telegram.env and is not committed.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-token">Токен бота</label>
+        <label class="control-label" for="lavka-token">Bot token</label>
         <div class="controls">
             <input type="password" id="lavka-token" class="input-block-level" data-bind="value: settings.plugins.lavka.telegram_bot_token" autocomplete="new-password">
-            <span class="help-block">Необязательно, если уже лежит в файле на сервере. Перезапустите lavka-telegram.service после смены.</span>
+            <span class="help-block">Leave empty if the file on the server already has it. Restart lavka-telegram.service after a change.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-owner">ID админа</label>
+        <label class="control-label" for="lavka-owner">Admin id</label>
         <div class="controls">
             <input type="text" id="lavka-owner" class="input-block-level" data-bind="value: settings.plugins.lavka.owner_user_id">
-            <span class="help-block">По умолчанию можно взять OWNER_USER_ID из секретаря (/opt/stacks/secretutka/.env).</span>
+            <span class="help-block">The Telegram user who may pause, resume and cancel. Restart the bot after a change.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-plastics">Катушки</label>
+        <label class="control-label" for="lavka-plastics">Spools</label>
         <div class="controls">
             <textarea id="lavka-plastics" class="input-block-level" rows="8" data-bind="value: settings.plugins.lavka.plastics_text"></textarea>
-            <span class="help-block">Строка катушки: <code>PLA — белый | 0.05 | 1.24</code> — название, евро за грамм, плотность. «- » или «#» в начале — нет в наличии. Если цену или плотность не написать, возьмутся евро за грамм из поля ниже и плотность PLA 1.24 или PETG 1.27.</span>
+            <span class="help-block">One spool per line: <code>PLA — white | 0.05 | 1.24</code> — name, euros per gram, density. A leading “- ” or “#” hides it. Missing price or density uses the euro-per-gram field and PLA 1.24 or PETG 1.27.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-colors">Цвета</label>
+        <label class="control-label" for="lavka-colors">Colors</label>
         <div class="controls">
             <textarea id="lavka-colors" class="input-block-level" rows="5" data-bind="value: settings.plugins.lavka.colors_text"></textarea>
-            <span class="help-block">Свои названия цветов пишите отдельными строками. Минус в начале прячет цвет с витрины. На цену цвет не влияет: евро за грамм берутся у катушки.</span>
+            <span class="help-block">One color name per line. A leading minus hides it. Color does not change the price.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-euro-gram">Евро за грамм</label>
+        <label class="control-label" for="lavka-euro-gram">Euros per gram</label>
         <div class="controls">
             <input type="number" id="lavka-euro-gram" min="0" step="0.001" data-bind="value: settings.plugins.lavka.euro_per_gram">
-            <span class="help-block">Для строк катушки, где цена не указана.</span>
+            <span class="help-block">Used when a spool line has no price.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-fill">Заполнение</label>
+        <label class="control-label" for="lavka-fill">Fill</label>
         <div class="controls">
             <input type="number" id="lavka-fill" min="0" max="1" step="0.01" data-bind="value: settings.plugins.lavka.fill_factor">
-            <span class="help-block">Доля сплошного объёма, пока есть только STL. 0.20 — это 20%. Поддержки в оценку не входят. Если написать 20, пойму как 20%.</span>
+            <span class="help-block">Solid fraction while only an STL is available. 0.20 means 20%. Supports are not included. 20 is read as 20%.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-labor-gram">Работа за грамм</label>
+        <label class="control-label" for="lavka-labor-gram">Labor per gram</label>
         <div class="controls">
             <input type="number" id="lavka-labor-gram" min="0" step="0.0001" data-bind="value: settings.plugins.lavka.labor_per_gram">
-            <span class="help-block">Пока нет часов нарезки. Сейчас это 1,0238 €/ч, делённые на 12 г/ч: 0,0853 €/г. Смена числа попадает только в следующий заказ.</span>
+            <span class="help-block">Used until the slice has hours. 1.0385 €/h divided by 12 g/h is 0.0865 €/g. A change applies to the next order only.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-labor-hour">Работа за час</label>
+        <label class="control-label" for="lavka-labor-hour">Labor per hour</label>
         <div class="controls">
             <input type="number" id="lavka-labor-hour" min="0" step="0.0001" data-bind="value: settings.plugins.lavka.labor_per_hour">
-            <span class="help-block">Электричество плюс 1 €. Средняя бытовая цена в Литве за первое полугодие 2026, Eurostat, все налоги: 0,2162 €/кВт⋅ч. Принтер около 110 Вт, это 0,0238 €/ч. Вместе 1,0238 €/ч. Когда нарезка даст часы, работа считается по этой ставке.</span>
+            <span class="help-block">Electricity plus 1 €. At 0.35 €/kWh and about 110 W the electricity is 0.0385 €/h, so labor is 1.0385 €/h. When the slice has hours, labor uses this rate. Already accepted orders keep their snapshot.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-minimum">Минимум, евро</label>
+        <label class="control-label" for="lavka-minimum">Minimum, euros</label>
         <div class="controls">
             <input type="number" id="lavka-minimum" min="0" step="0.01" data-bind="value: settings.plugins.lavka.minimum_eur">
-            <span class="help-block">Если пластик и работа меньше этой суммы, в итог берётся она, и сверху доставка. 0 — без минимума.</span>
+            <span class="help-block">If plastic plus labor is below this, the total uses it, then adds shipping. 0 means no minimum.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-euro-star">Евро за звезду</label>
+        <label class="control-label" for="lavka-euro-star">Euros per star</label>
         <div class="controls">
             <input type="number" id="lavka-euro-star" min="0" step="0.001" data-bind="value: settings.plugins.lavka.euro_per_star">
-            <span class="help-block">Сейчас это курс покупки в Telegram: 100 звёзд = 2,29 €, то есть 0,0229 € за звезду. Официального API с живым курсом нет, цена пакета зависит от магазина: в приложении Telegram она ниже, чем в App Store. Смена числа попадает в следующий заказ. Выплата звёзд идёт через Fragment в TON, не на карту и не в Revolut, и Telegram оставляет себе долю.</span>
+            <span class="help-block">Telegram’s pack price: 100 stars = 2.29 €, so 0.0229 € per star. There is no live rate API, and the store price differs from the in-app price. A change applies to the next order. Stars pay out through Fragment to TON, and Telegram keeps a share.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-pay-url">Ссылка на оплату</label>
+        <label class="control-label" for="lavka-pay-url">Payment link</label>
         <div class="controls">
             <input type="url" id="lavka-pay-url" class="input-block-level" data-bind="value: settings.plugins.lavka.pay_url" placeholder="https://revolut.me/...">
-            <span class="help-block">Для ссылки Revolut бот сам подставит сумму и номер заказа в комментарий. Другую https-ссылку отправит как есть и попросит написать номер текстом. Деньги по ссылке бот не видит: когда перевод пришёл, нажмите «Деньги пришли» во вкладке. Карта внутри Telegram заработает только после подключения провайдера в BotFather.</span>
+            <span class="help-block">A Revolut.me link gets the amount and the order number in the comment. Any other https link is sent as-is, with a request to write the number. The bot cannot see that transfer: press “Money arrived” on the tab. A card inside Telegram needs a BotFather provider.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-shipping-tariffs">Тарифы доставки</label>
+        <label class="control-label" for="lavka-shipping-tariffs">Shipping tariffs</label>
         <div class="controls">
             <textarea id="lavka-shipping-tariffs" class="input-block-level" rows="10" data-bind="value: settings.plugins.lavka.shipping_tariffs"></textarea>
-            <span class="help-block">Один тариф в строке: <code>код | евро | название | подсказка</code>. Эти числа можно менять: они встанут в следующий заказ. Уже принятый заказ, в том числе тот, что печатается, хранит свою сумму.</span>
+            <span class="help-block">One tariff per line: <code>code | euros | title | hint</code>. A change applies to the next order. An accepted order, including the one printing now, keeps its amount.</span>
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-shipping-note">Доставка, примечание</label>
+        <label class="control-label" for="lavka-shipping-note">Shipping note</label>
         <div class="controls">
             <textarea id="lavka-shipping-note" class="input-block-level" rows="2" data-bind="value: settings.plugins.lavka.shipping_note"></textarea>
-            <span class="help-block">Короткий текст под списком тарифов на витрине.</span>
+            <span class="help-block">Short text under the tariff list on the public page.</span>
         </div>
     </div>
 </form>

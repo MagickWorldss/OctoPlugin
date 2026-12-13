@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from octoprint_lavka.i18n import t
 from octoprint_lavka.pricing import (
     DEFAULT_SHIPPING_TEXT,
     build_estimate,
@@ -327,7 +328,7 @@ def read_public_status():
     except (OSError, json.JSONDecodeError):
         return {
             "state": "offline",
-            "state_label": "Нет данных",
+            "state_label": "No data",
             "progress": 0,
             "filename": "",
             "printing": False,
@@ -424,21 +425,35 @@ def stem(name):
     return base.strip()
 
 
-def status_label(order):
+def status_key(order):
     order = order or {}
     if order.get("status") == "cancelled":
-        return "отменено"
+        return "cancelled"
     if order.get("delivered_at"):
-        return "доставлено"
+        return "delivered"
     if order.get("shipped_at") or order.get("status") == "shipped":
-        return "отправлено"
+        return "shipped"
     if order.get("paid_at"):
-        return "оплачено"
-    return {
-        "new": "принят",
-        "printing": "отправлен в печать",
-        "done": "напечатан",
-    }.get(order.get("status"), order.get("status") or "")
+        return "paid"
+    return {"new": "accepted", "printing": "printing", "done": "printed"}.get(
+        order.get("status"), order.get("status") or ""
+    )
+
+
+def status_label(order, lang="en"):
+    key = status_key(order)
+    named = {
+        "cancelled": "status_cancelled",
+        "delivered": "status_delivered",
+        "shipped": "status_shipped",
+        "paid": "status_paid",
+        "accepted": "status_accepted",
+        "printing": "status_printing",
+        "printed": "status_printed",
+    }.get(key)
+    if not named:
+        return key
+    return t(lang, named)
 
 
 def order_ref(order):
@@ -491,7 +506,8 @@ def for_owner():
     rows = []
     for order in list_orders():
         item = dict(order)
-        item["status_label"] = status_label(order)
+        item["status_key"] = status_key(order)
+        item["status_label"] = status_label(order, "en")
         item["price_text"] = owner_price_text(order)
         rows.append(item)
     rows.sort(key=lambda row: row.get("created") or "", reverse=True)
@@ -857,7 +873,7 @@ def order_owned_by(order, user_id, username):
     return contact == "id" + uid
 
 
-def quote_preview(filename, payload, plastic, shipping):
+def quote_preview(filename, payload, plastic, shipping, lang="en"):
     ext = os.path.splitext(filename or "")[1].lower()
     if ext not in ALLOWED:
         raise ValueError("Нужен файл STL или 3MF")
@@ -867,10 +883,10 @@ def quote_preview(filename, payload, plastic, shipping):
     ship = _validate_shipping(shipping)
     spool = _spool_row(plastic)
     pricing = _pricing_for(filename, payload, spool["name"], ship)
-    return customer_quote(pricing)
+    return customer_quote(pricing, lang)
 
 
-def quote_printing(plastic, shipping):
+def quote_printing(plastic, shipping, lang="en"):
     source = find_printing_order()
     if not source or not source.get("stored_name"):
         raise ValueError("Сейчас ничего не печатается")
@@ -879,7 +895,7 @@ def quote_printing(plastic, shipping):
         raise ValueError("Файл текущей печати не найден")
     with open(path, "rb") as handle:
         payload = handle.read()
-    return quote_preview(source.get("original_name") or "model.stl", payload, plastic, shipping)
+    return quote_preview(source.get("original_name") or "model.stl", payload, plastic, shipping, lang)
 
 
 def orders_awaiting_exact(print_name):
@@ -1036,6 +1052,7 @@ def queue_board(order_id=None, username="", chat_id=""):
         "unknown": unknown,
         "position": position,
         "ref": order_ref(matched) if matched else "",
+        "status_key": status_key(matched) if matched else "",
         "status_label": status_label(matched) if matched else "",
         "paid": bool(matched and matched.get("paid_at")),
     }
@@ -1059,30 +1076,48 @@ def _order_hours(order, grams_per_hour):
     return None
 
 
-def format_queue_wait(board):
+def format_queue_wait(board, lang="en"):
     hours = float(board.get("hours") or 0)
     if hours <= 0:
-        text = "время очереди появится, когда у моделей будет объём или нарезка"
+        text = {
+            "en": "queue time appears once a model has volume or a slice",
+            "lt": "eilės laikas atsiras, kai modelis turės tūrį arba pjūvį",
+            "ru": "время очереди появится, когда у моделей будет объём или нарезка",
+        }.get(lang, "")
+        if not text:
+            text = t("en", "wait_unknown")
     elif hours < 1:
-        text = "примерно %d мин до конца очереди" % max(1, int(round(hours * 60)))
+        text = t(lang, "wait_min", n=max(1, int(round(hours * 60))))
     else:
-        text = "примерно %.1f ч до конца очереди" % hours
+        text = t(lang, "wait_hours", n=("%.1f" % hours))
     unknown = int(board.get("unknown") or 0)
     if unknown:
-        text += ". Без оценки: %d" % unknown
+        extra = {"en": "Unestimated: %d", "lt": "Be įverčio: %d", "ru": "Без оценки: %d"}.get(lang, "Unestimated: %d")
+        text += ". " + (extra % unknown)
     return text
 
 
-def place_message(order_id=None, username="", chat_id=""):
+def place_message(order_id=None, username="", chat_id="", lang="en"):
     board = queue_board(order_id, username, chat_id)
     count = int(board.get("count") or 0)
-    lines = ["В очереди %d." % count, format_queue_wait(board)]
+    status = status_label({"status": board.get("status_key")}, lang) if board.get("status_key") else ""
+    if board.get("status_key"):
+        status = t(lang, "status_" + board["status_key"]) if board["status_key"] in (
+            "accepted",
+            "printing",
+            "printed",
+            "paid",
+            "shipped",
+            "delivered",
+            "cancelled",
+        ) else status
+    lines = [t(lang, "place_count", n=count), format_queue_wait(board, lang)]
     if board.get("position"):
-        lines.insert(0, "Ваш номер в очереди: %d." % int(board["position"]))
+        lines.insert(0, t(lang, "place_pos", n=int(board["position"])))
     if board.get("ref"):
-        lines.insert(0, "Заказ %s: %s." % (board["ref"], board.get("status_label") or ""))
-        if not board.get("paid") and board.get("status_label") != "отменено":
-            lines.append("В комментарии к переводу напишите: %s." % board["ref"])
+        lines.insert(0, t(lang, "place_order", ref=board["ref"], status=status))
+        if not board.get("paid") and board.get("status_key") != "cancelled":
+            lines.append(t(lang, "place_note", ref=board["ref"]))
     return " ".join(lines), board
 
 

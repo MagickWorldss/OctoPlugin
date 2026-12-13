@@ -12,13 +12,14 @@ from decimal import Decimal, ROUND_CEILING
 from io import BytesIO
 from xml.etree import ElementTree
 
+from octoprint_lavka.i18n import t
+
 DEFAULT_FILL_FACTOR = 0.20
 DEFAULT_EURO_PER_GRAM = 0.05
-# Eurostat nrg_pc_204, Литва, полоса DC, 2026-S1, все налоги: 0,2162 €/кВт⋅ч.
-# Ender-3 V3 SE в среднем около 110 Вт на печати PLA, это 0,11 кВт.
-# Работа за час = электричество + 1 €. Пока нет часов нарезки, та же ставка
-# размазывается на 12 г/ч — это оценка очереди, не измеренный расход пластика.
-ELECTRICITY_EUR_PER_KWH = 0.2162
+# Хозяин задал 0,35 €/кВт⋅ч. Ender-3 V3 SE в среднем около 110 Вт.
+# Работа за час = электричество + 1 €. Пока нет часов нарезки, ставка
+# размазывается на 12 г/ч. Это оценка, не счётчик на розетке.
+ELECTRICITY_EUR_PER_KWH = 0.35
 PRINTER_KW = 0.110
 LABOR_MARKUP_EUR_PER_HOUR = 1.0
 GRAMS_PER_HOUR_ESTIMATE = 12.0
@@ -634,100 +635,115 @@ def stars_skip_reason(order):
     return "Сумма в звёздах равна нулю, счёт не отправляю."
 
 
-def customer_quote(order):
+def customer_quote(order, lang="en"):
     order = order or {}
     if "pricing_mode" not in order or "shipping_eur" not in order:
         return None
     exact = order.get("pricing_mode") == "exact"
-    label = "точно по нарезке" if exact else "оценка"
-    shipping_detail = "%s = %s" % (order.get("shipping_label") or "тариф", _eur(order.get("shipping_eur")))
+    label = t(lang, "quote_exact" if exact else "quote_estimate")
+    shipping_detail = t(
+        lang,
+        "shipping_detail",
+        label=order.get("shipping_label") or t(lang, "shipping"),
+        money=_eur(order.get("shipping_eur")),
+    )
     if order.get("plastic_eur") is None or (not exact and not order.get("volume_known", False)):
         lines = [
-            {"name": "Пластик", "detail": "объём не посчитан, граммы не выдуманы"},
-            {"name": "Работа", "detail": "нет граммов, ставку за работу не к чему применить"},
-            {"name": "Доставка", "detail": shipping_detail},
+            {"name": t(lang, "plastic"), "detail": t(lang, "plastic_unknown")},
+            {"name": t(lang, "labor"), "detail": t(lang, "labor_unknown")},
+            {"name": t(lang, "shipping"), "detail": shipping_detail},
         ]
-        words = (
-            "Оценка. Объём модели не посчитан, поэтому пластик и работу не складываю. "
-            "Доставка — выбранный тариф, он записан в заказ."
-        )
+        words = t(lang, "words_unknown")
         total = None
         stars = 0
     elif exact:
         lines = [
             {
-                "name": "Пластик",
-                "detail": "граммы нарезки × евро за грамм катушки = %s г × %s €/г = %s"
-                % (_trim(order.get("grams_exact") or 0, 3), _trim(order.get("euro_per_gram") or 0, 4), _eur(order.get("plastic_eur"))),
+                "name": t(lang, "plastic"),
+                "detail": t(
+                    lang,
+                    "plastic_exact",
+                    grams=_trim(order.get("grams_exact") or 0, 3),
+                    rate=_trim(order.get("euro_per_gram") or 0, 4),
+                    money=_eur(order.get("plastic_eur")),
+                ),
             },
             {
-                "name": "Работа",
-                "detail": "часы нарезки × ставка за час = %s ч × %s €/ч = %s"
-                % (_trim(order.get("hours") or 0, 3), _trim(order.get("labor_per_hour") or 0, 4), _eur(order.get("labor_eur"))),
+                "name": t(lang, "labor"),
+                "detail": t(
+                    lang,
+                    "labor_exact",
+                    hours=_trim(order.get("hours") or 0, 3),
+                    rate=_trim(order.get("labor_per_hour") or 0, 4),
+                    money=_eur(order.get("labor_eur")),
+                ),
             },
-            {"name": "Доставка", "detail": shipping_detail},
+            {"name": t(lang, "shipping"), "detail": shipping_detail},
         ]
-        words = (
-            "Точно по нарезке. Пластик — граммы файла, умноженные на евро за грамм, "
-            "записанные в заказ. Работа — часы нарезки, умноженные на ставку за час из заказа. "
-            "Цена изделия — пластик плюс работа, без доставки. Доставка прибавляется в итоге."
-        )
+        words = t(lang, "words_exact")
         total = order.get("total_eur")
         stars = int(order.get("stars") or 0)
     else:
         lines = [
             {
-                "name": "Пластик",
-                "detail": "объём × плотность × заполнение × евро за грамм = %s см³ × %s × %s × %s €/г = %s"
-                % (
-                    _trim(order.get("volume_cm3") or 0, 3),
-                    _trim(order.get("density") or 0, 3),
-                    _trim(order.get("fill_factor") or 0, 3),
-                    _trim(order.get("euro_per_gram") or 0, 4),
-                    _eur(order.get("plastic_eur")),
+                "name": t(lang, "plastic"),
+                "detail": t(
+                    lang,
+                    "plastic_estimate",
+                    cm3=_trim(order.get("volume_cm3") or 0, 3),
+                    density=_trim(order.get("density") or 0, 3),
+                    fill=_trim(order.get("fill_factor") or 0, 3),
+                    rate=_trim(order.get("euro_per_gram") or 0, 4),
+                    money=_eur(order.get("plastic_eur")),
                 ),
             },
             {
-                "name": "Работа",
-                "detail": "оценка граммов × ставка за грамм = %s г × %s €/г = %s"
-                % (
-                    _trim(order.get("grams_estimate") or 0, 3),
-                    _trim(order.get("labor_per_gram") or 0, 4),
-                    _eur(order.get("labor_eur")),
+                "name": t(lang, "labor"),
+                "detail": t(
+                    lang,
+                    "labor_estimate",
+                    grams=_trim(order.get("grams_estimate") or 0, 3),
+                    rate=_trim(order.get("labor_per_gram") or 0, 4),
+                    money=_eur(order.get("labor_eur")),
                 ),
             },
-            {"name": "Доставка", "detail": shipping_detail},
+            {"name": t(lang, "shipping"), "detail": shipping_detail},
         ]
-        words = (
-            "Оценка. Пластик — объём в см³, умноженный на плотность, на заполнение и на евро за грамм выбранной катушки. "
-            "Заполнение не учитывает поддержки. Работа — оценка граммов, умноженная на ставку за грамм: "
-            "это электричество плюс 1 € за час, размазанные на 12 г/ч, пока нарезка не дала настоящие часы. "
-            "Цена изделия — пластик плюс работа, без доставки. Доставка прибавляется в итоге."
-        )
+        words = t(lang, "words_estimate")
         total = order.get("total_eur")
         stars = int(order.get("stars") or 0)
     if order.get("minimum_applied") and total is not None:
-        words += " Пластик и работа меньше минимума, в итог взят минимум заказа %s, затем доставка." % _eur(
-            order.get("minimum_eur")
-        )
+        words += t(lang, "minimum_note", amount=_eur(order.get("minimum_eur")))
     try:
         rate = float(order.get("euro_per_star") or 0)
     except (TypeError, ValueError):
         rate = 0.0
     if rate > 0 and total is not None:
-        words += " Звёзды — округление вверх от итого в евро, делённого на %s € за звезду." % _trim(rate, 4)
+        words += t(lang, "stars_note", rate=_trim(rate, 4))
     elif rate <= 0:
-        words += " Курс звезды не задан, в звёздах сумма не называется."
+        words += t(lang, "stars_missing_note")
     item = None
     try:
         if order.get("plastic_eur") is not None and order.get("labor_eur") is not None:
             item = _money(float(order.get("plastic_eur") or 0) + float(order.get("labor_eur") or 0))
     except (TypeError, ValueError):
         item = None
+    if item is None:
+        item_line = ""
+    else:
+        item_line = t(lang, "item_line", amount=_eur(item))
+    if total is None:
+        total_line = t(lang, "total_unknown")
+    else:
+        total_line = t(lang, "total_line", amount=_eur(total))
+    stars_line = t(lang, "stars_line", n=stars) if stars else t(lang, "stars_none")
     return {
         "label": label,
         "lines": lines,
         "item_eur": item,
+        "item_line": item_line,
+        "total_line": total_line,
+        "stars_line": stars_line,
         "total_eur": total,
         "stars": stars,
         "words": " ".join(words.split()),
@@ -735,25 +751,19 @@ def customer_quote(order):
     }
 
 
-def customer_plain(order):
-    quote = customer_quote(order)
+def customer_plain(order, lang="en"):
+    quote = customer_quote(order, lang)
     if not quote:
         return ""
     rows = [quote["label"]]
     for line in quote["lines"]:
         rows.append("%s: %s" % (line["name"], line["detail"]))
-    if quote.get("item_eur") is not None:
-        rows.append("Изделие без доставки: %s" % _eur(quote["item_eur"]))
-    if quote.get("total_eur") is None:
-        rows.append("Итого с доставкой: нет, объём не посчитан")
-    else:
-        rows.append("Итого с доставкой: %s" % _eur(quote["total_eur"]))
-    if quote.get("stars"):
-        rows.append("Звёзды: %s" % quote["stars"])
-    else:
-        rows.append(stars_skip_reason(order) or "Звёзды: 0")
+    if quote.get("item_line"):
+        rows.append(quote["item_line"])
+    rows.append(quote.get("total_line") or "")
+    rows.append(quote.get("stars_line") or "")
     rows.append(quote["words"])
-    return "\n".join(rows)
+    return "\n".join(row for row in rows if row)
 
 
 def owner_price_text(order):

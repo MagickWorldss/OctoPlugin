@@ -10,6 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from octoprint_lavka.i18n import normalize_lang, t, terr
 from octoprint_lavka.pricing import customer_quote
 from octoprint_lavka.queue import (
     add_order,
@@ -31,21 +32,26 @@ HOST = "127.0.0.1"
 PORT = 8788
 
 
-def _accepted(order):
-    text, _board = place_message((order or {}).get("id"))
-    return text + " Откройте бота и нажмите Start, иначе сообщение о готовности не дойдёт."
+def _accepted(order, lang="en"):
+    text, _board = place_message((order or {}).get("id"), lang=lang)
+    extra = {
+        "en": " Open the bot and press Start, otherwise the ready message cannot be delivered.",
+        "lt": " Atidarykite botą ir paspauskite Start, kitaip pranešimas apie pabaigą neateis.",
+        "ru": " Откройте бота и нажмите Start, иначе сообщение о готовности не дойдёт.",
+    }
+    return text + extra.get(lang, extra["en"])
 
 
-def _short_wait(board):
+def _short_wait(board, lang="en"):
     hours = float(board.get("hours") or 0)
     if hours <= 0:
-        return "ждём объём"
+        return t(lang, "wait_unknown")
     if hours < 1:
-        return "%d мин" % max(1, int(round(hours * 60)))
-    return "%.1f ч" % hours
+        return t(lang, "wait_min", n=max(1, int(round(hours * 60))))
+    return t(lang, "wait_hours", n=("%.1f" % hours))
 
 
-def _gallery_html():
+def _gallery_html(lang="en"):
     cards = []
     for item in public_items():
         title = html.escape(item["title"])
@@ -59,50 +65,60 @@ def _gallery_html():
   <p class="muted">{note}</p>
   <form method="post" action="/showcase-order">
     <input type="hidden" name="item" value="{id}">
-    <label>Катушка</label>{plastic}
-    <label>Цвет</label>{color}
-    <label>Доставка</label>{shipping}
-    <label>Адрес или постамат</label>
-    <input name="address" maxlength="200" placeholder="для самовывоза можно пусто">
+    <label>{spool}</label>{plastic}
+    <label>{color_label}</label>{color}
+    <label>{shipping_label}</label>{shipping}
+    <label>{address}</label>
+    <input name="address" maxlength="200" placeholder="{address_ph}">
     <label>Telegram</label>
     <input name="telegram" maxlength="64" placeholder="@name" required>
-    <button type="submit">Хочу такой же</button>
+    <button type="submit">{same}</button>
   </form>
 </article>""".format(
                 title=title,
                 id=html.escape(item["id"]),
                 price=html.escape(price),
                 note=note,
-                plastic=_spool_select("s-" + item["id"] + "-plastic", "plastic"),
+                spool=html.escape(t(lang, "spool")),
+                color_label=html.escape(t(lang, "color")),
+                shipping_label=html.escape(t(lang, "shipping")),
+                address=html.escape(t(lang, "address")),
+                address_ph=html.escape(t(lang, "address_ph")),
+                same=html.escape(t(lang, "same")),
+                plastic=_spool_select("s-" + item["id"] + "-plastic", "plastic", lang),
                 color=_select_options(materials_for_public()["colors"], "color", "s-" + item["id"] + "-color"),
-                shipping=_shipping_select("s-" + item["id"] + "-ship", "shipping"),
+                shipping=_shipping_select("s-" + item["id"] + "-ship", "shipping", lang),
             )
         )
-    body = "\n".join(cards) or "<p>Пока пусто. Готовые вещи появятся здесь.</p>"
-    return '<section class="gallery" id="printed"><h2>Уже напечатано</h2><div class="cards">%s</div></section>' % body
+    body = "\n".join(cards) or ("<p>%s</p>" % html.escape(t(lang, "printed_empty")))
+    return '<section class="gallery" id="printed"><h2>%s</h2><div class="cards">%s</div></section>' % (
+        html.escape(t(lang, "printed")),
+        body,
+    )
 
 
-def _bot_block():
+def _bot_block(lang="en"):
     user = read_bot_username()
+    title = html.escape(t(lang, "bot_title"))
     if not user:
         return """
   <section class="bot-cta">
-    <h2>Уведомления в Telegram</h2>
-    <p>Когда заказ примет в работу или печать закончится, бот сможет написать вам лично.
-    Сначала откройте бота в Telegram и нажмите <strong>Start</strong> — без этого сообщения не доходят
-    (так устроен Telegram, это не прихоть мастерской).</p>
-    <p class="muted">Имя бота настроит хозяин принтера в OctoPrint.</p>
-  </section>"""
+    <h2>%s</h2>
+    <p class="muted">%s</p>
+  </section>""" % (title, html.escape(t(lang, "bot_missing")))
     link = html.escape("https://t.me/" + user)
     name = html.escape("@" + user)
-    return f"""
+    return """
   <section class="bot-cta">
-    <h2>Уведомления в Telegram</h2>
-    <p>Чтобы получать «отправлен в печать», снимок стола и «напечатан», откройте бота и нажмите
-    <strong>/start</strong>. Пока вы не нажмёте Start, Telegram не разрешает боту писать первым — мы не сможем
-    ответить на заказ.</p>
-    <p><a class="bot-link" href="{link}" rel="noopener">{name}</a> → Start, затем укажите тот же @ник в форме ниже.</p>
-  </section>"""
+    <h2>%s</h2>
+    <p>%s</p>
+    <p><a class="bot-link" href="%s" rel="noopener">%s</a></p>
+  </section>""" % (
+        title,
+        html.escape(t(lang, "bot_body")),
+        link,
+        html.escape(t(lang, "bot_link", name=name)),
+    )
 
 
 def _select_options(items, name, field_id=None, required=True):
@@ -116,13 +132,13 @@ def _select_options(items, name, field_id=None, required=True):
     )
 
 
-def _shipping_select(field_id="shipping", name="shipping"):
+def _shipping_select(field_id="shipping", name="shipping", lang="en"):
     mats = materials_for_public()
     opts = []
     for row in mats["shipping"]:
         label = row["label"]
         price = row["price_eur"]
-        price_s = "бесплатно" if price <= 0 else f"{price:.2f} €"
+        price_s = t(lang, "free") if price <= 0 else f"{price:.2f} €"
         hint = row.get("hint") or ""
         if hint:
             price_s = price_s + " — " + hint
@@ -138,7 +154,7 @@ def _shipping_select(field_id="shipping", name="shipping"):
     )
 
 
-def _spool_select(field_id, name="plastic"):
+def _spool_select(field_id, name="plastic", lang="en"):
     mats = materials_for_public()
     opts = ['<option value="">—</option>']
     spools = mats.get("spools") or []
@@ -148,7 +164,7 @@ def _spool_select(field_id, name="plastic"):
     for spool in spools:
         raw = spool.get("euro_per_gram") or 0
         price = ("%.4f" % float(raw)).rstrip("0").rstrip(".")
-        label = "%s — %s €/г" % (spool["name"], price)
+        label = "%s — %s %s" % (spool["name"], price, t(lang, "per_g"))
         opts.append(
             '<option value="{v}">{label}</option>'.format(
                 v=html.escape(spool["name"]),
@@ -163,29 +179,25 @@ def _spool_select(field_id, name="plastic"):
 def _quote_html(quote, element_id):
     if not quote:
         return '<div id="%s" class="quote" hidden></div>' % element_id
-    parts = ['<div id="%s" class="quote">' % element_id, "<h2>%s</h2>" % html.escape(quote.get("label") or "оценка")]
+    parts = ['<div id="%s" class="quote">' % element_id, "<h2>%s</h2>" % html.escape(quote.get("label") or "")]
     for line in quote.get("lines") or []:
         parts.append(
             "<p><strong>%s.</strong> %s</p>"
             % (html.escape(line.get("name") or ""), html.escape(line.get("detail") or ""))
         )
-    if quote.get("item_eur") is not None:
-        parts.append("<p class='total'>Изделие без доставки: %.2f €</p>" % float(quote["item_eur"]))
-    if quote.get("total_eur") is None:
-        parts.append("<p class='total'>Итого с доставкой: нет, объём не посчитан</p>")
-    else:
-        parts.append("<p class='total'>Итого с доставкой: %.2f €</p>" % float(quote["total_eur"]))
-    if quote.get("stars"):
-        parts.append("<p>Звёзды: %s</p>" % int(quote["stars"]))
-    else:
-        parts.append("<p>Звёзды: курс не задан или сумма нулевая</p>")
+    if quote.get("item_line"):
+        parts.append("<p class='total'>%s</p>" % html.escape(quote["item_line"]))
+    if quote.get("total_line"):
+        parts.append("<p class='total'>%s</p>" % html.escape(quote["total_line"]))
+    if quote.get("stars_line"):
+        parts.append("<p>%s</p>" % html.escape(quote["stars_line"]))
     if quote.get("words"):
         parts.append("<p class='muted'>%s</p>" % html.escape(quote["words"]))
     parts.append("</div>")
     return "".join(parts)
 
 
-def page(message="", show_want_same=False, quote=None):
+def page(message="", show_want_same=False, quote=None, lang="en"):
     name = html.escape(read_display_name())
     notice = f"<p class='notice'>{html.escape(message)}</p>" if message else ""
     mats = materials_for_public()
@@ -195,25 +207,29 @@ def page(message="", show_want_same=False, quote=None):
     )
     status = read_public_status()
     printing = bool(status.get("printing"))
-    overlay = html.escape(status.get("state_label") or "—")
+    state = str(status.get("state") or "").lower()
+    label = t(lang, "printer_" + state) if state else ""
+    if not label or label.startswith("printer_"):
+        label = status.get("state_label") or "—"
+    overlay = html.escape(label)
     progress = html.escape(str(status.get("progress") or 0))
     want_btn = ""
     if printing or status.get("can_copy") or show_want_same:
-        want_btn = '<button type="button" class="secondary" id="want-open">Хочу себе такое</button>'
-    plastics = _spool_select("plastic")
+        want_btn = '<button type="button" class="secondary" id="want-open">%s</button>' % html.escape(t(lang, "want_this"))
+    plastics = _spool_select("plastic", "plastic", lang)
     colors = _select_options(mats["colors"], "color")
-    shipping = _shipping_select()
+    shipping = _shipping_select("shipping", "shipping", lang)
     board = queue_board()
     queue_count = str(int(board.get("count") or 0))
-    queue_wait = html.escape(_short_wait(board))
+    queue_wait = html.escape(_short_wait(board, lang))
     quote_block = _quote_html(quote, "quote")
     w_quote = _quote_html(None, "w-quote")
-    gallery = _gallery_html()
-    w_plastics = _spool_select("w-plastic")
+    gallery = _gallery_html(lang)
+    w_plastics = _spool_select("w-plastic", "plastic", lang)
     w_colors = _select_options(mats["colors"], "color", "w-color")
-    w_shipping = _shipping_select("w-shipping", "shipping")
+    w_shipping = _shipping_select("w-shipping", "shipping", lang)
     return f"""<!DOCTYPE html>
-<html lang="ru">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -237,6 +253,9 @@ def page(message="", show_want_same=False, quote=None):
   footer {{ margin: 28px 0 8px; }}
   a {{ color: #3dffe8; }}
   .kicker {{ color: #ff2bd6; font-family: Orbitron, sans-serif; font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase; }}
+  .langs {{ display: flex; gap: 8px; }}
+  .langs a {{ border: 1px solid #24515c; padding: 4px 8px; text-decoration: none; }}
+  .langs a.on {{ border-color: #3dffe8; color: #071018; background: #3dffe8; }}
   .stage {{ position: relative; background: #05070d; border-bottom: 1px solid #1d3b48; }}
   .stage img {{ display: block; width: 100%; height: auto; min-height: 120px; }}
   .overlay {{
@@ -274,66 +293,71 @@ def page(message="", show_want_same=False, quote=None):
 <body>
 <header>
   <p class="kicker">Smokier grid</p>
+  <nav class="langs">
+    <a href="?lang=en" class="{'on' if lang == 'en' else ''}">EN</a>
+    <a href="?lang=lt" class="{'on' if lang == 'lt' else ''}">LT</a>
+    <a href="?lang=ru" class="{'on' if lang == 'ru' else ''}">RU</a>
+  </nav>
   <h1>{name}</h1>
-  <p>Стол в прямом эфире. Заказ, очередь и витрина. Кнопок принтера здесь нет.</p>
+  <p>{html.escape(t(lang, "tagline"))}</p>
 </header>
 <section class="board" id="queue-board">
-  <article><span>В очереди</span><strong id="q-count">{queue_count}</strong></article>
-  <article><span>До конца очереди</span><strong id="q-wait">{queue_wait}</strong></article>
+  <article><span>{html.escape(t(lang, "in_queue"))}</span><strong id="q-count">{queue_count}</strong></article>
+  <article><span>{html.escape(t(lang, "until_done"))}</span><strong id="q-wait">{queue_wait}</strong></article>
 </section>
 <div class="stage">
-  <img id="stream" alt="Стол принтера" src="/webcam/stream">
+  <img id="stream" alt="{html.escape(t(lang, "table_alt"))}" src="/webcam/stream">
   <div class="overlay" id="status-overlay">
     <span><strong id="st-state">{overlay}</strong></span>
     <span id="st-progress">{progress}%</span>
   </div>
 </div>
 <div class="actions">{want_btn}</div>
-{_bot_block()}
+{_bot_block(lang)}
 {gallery}
 <form method="post" action="/order" enctype="multipart/form-data">
-  <h2>Оставить модель</h2>
+  <h2>{html.escape(t(lang, "order_title"))}</h2>
   {notice}
-  <label for="model">Файл STL или 3MF, до 50 МБ</label>
+  <label for="model">{html.escape(t(lang, "file"))}</label>
   <input id="model" name="model" type="file" accept=".stl,.3mf" required>
-  <label for="plastic">Катушка</label>
+  <label for="plastic">{html.escape(t(lang, "spool"))}</label>
   {plastics}
-  <label for="color">Цвет</label>
+  <label for="color">{html.escape(t(lang, "color"))}</label>
   {colors}
-  <label for="shipping">Доставка</label>
+  <label for="shipping">{html.escape(t(lang, "shipping"))}</label>
   {shipping}
   {ship_hint}
   {quote_block}
-  <label for="address">Город и постамат или адрес</label>
-  <input id="address" name="address" type="text" maxlength="200" placeholder="для самовывоза можно пусто">
-  <label for="telegram">Telegram, куда написать</label>
+  <label for="address">{html.escape(t(lang, "address"))}</label>
+  <input id="address" name="address" type="text" maxlength="200" placeholder="{html.escape(t(lang, "address_ph"))}">
+  <label for="telegram">Telegram</label>
   <input id="telegram" name="telegram" type="text" maxlength="64" placeholder="@name" required>
-  <label for="note">Комментарий</label>
+  <label for="note">{html.escape(t(lang, "comment"))}</label>
   <textarea id="note" name="note" rows="3" maxlength="280"></textarea>
-  <button type="submit">В очередь</button>
+  <button type="submit">{html.escape(t(lang, "submit"))}</button>
 </form>
 <footer>
-  <p class="muted">Поддержать стол: <a href="https://revolut.me/smokier">Revolut</a> или <a href="https://paypal.me/Rubasheuski">PayPal</a>. Это донат, не оплата заказа.</p>
+  <p class="muted">{html.escape(t(lang, "donate"))} <a href="https://revolut.me/smokier">Revolut</a> · <a href="https://paypal.me/Rubasheuski">PayPal</a>. {html.escape(t(lang, "donate_note"))}</p>
 </footer>
 <dialog id="want-dialog">
   <form method="post" action="/want-same">
-    <h2>Хочу себе такое</h2>
-    <p class="muted">Скопируем модель из того, что сейчас печатается, в очередь под вашим заказом.</p>
-    <label for="w-plastic">Катушка</label>
+    <h2>{html.escape(t(lang, "want_title"))}</h2>
+    <p class="muted">{html.escape(t(lang, "want_help"))}</p>
+    <label for="w-plastic">{html.escape(t(lang, "spool"))}</label>
     {w_plastics}
-    <label for="w-color">Цвет</label>
+    <label for="w-color">{html.escape(t(lang, "color"))}</label>
     {w_colors}
-    <label for="w-shipping">Доставка</label>
+    <label for="w-shipping">{html.escape(t(lang, "shipping"))}</label>
     {w_shipping}
     {w_quote}
-    <label for="w-address">Город и постамат или адрес</label>
-    <input id="w-address" name="address" type="text" maxlength="200" placeholder="для самовывоза можно пусто">
+    <label for="w-address">{html.escape(t(lang, "address"))}</label>
+    <input id="w-address" name="address" type="text" maxlength="200" placeholder="{html.escape(t(lang, "address_ph"))}">
     <label for="w-telegram">Telegram</label>
     <input id="w-telegram" name="telegram" type="text" maxlength="64" placeholder="@name" required>
-    <label for="w-note">Комментарий</label>
+    <label for="w-note">{html.escape(t(lang, "comment"))}</label>
     <textarea id="w-note" name="note" rows="2" maxlength="280"></textarea>
-    <button type="submit">В очередь</button>
-    <button type="button" class="secondary" id="want-close">Отмена</button>
+    <button type="submit">{html.escape(t(lang, "submit"))}</button>
+    <button type="button" class="secondary" id="want-close">{html.escape(t(lang, "cancel"))}</button>
   </form>
 </dialog>
 <script>
@@ -363,7 +387,7 @@ def page(message="", show_want_same=False, quote=None):
       close.addEventListener("click", function () {{ dlg.close(); }});
     }}
     function refreshStatus() {{
-      fetch("/api/status").then(function (r) {{ return r.json(); }}).then(function (s) {{
+      fetch("/api/status?lang={lang}").then(function (r) {{ return r.json(); }}).then(function (s) {{
         document.getElementById("st-state").textContent = s.state_label || "—";
         document.getElementById("st-progress").textContent = (s.progress || 0) + "%";
         var count = document.getElementById("q-count");
@@ -391,19 +415,13 @@ def page(message="", show_want_same=False, quote=None):
         return;
       }}
       node.hidden = false;
-      var body = "<h2>" + esc(data.label || "оценка") + "</h2>";
+      var body = "<h2>" + esc(data.label || "estimate") + "</h2>";
       data.lines.forEach(function (line) {{
         body += "<p><strong>" + esc(line.name) + ".</strong> " + esc(line.detail) + "</p>";
       }});
-      if (data.item_eur != null) {{
-        body += "<p class='total'>Изделие без доставки: " + Number(data.item_eur).toFixed(2) + " €</p>";
-      }}
-      if (data.total_eur == null) {{
-        body += "<p class='total'>Итого с доставкой: нет, объём не посчитан</p>";
-      }} else {{
-        body += "<p class='total'>Итого с доставкой: " + Number(data.total_eur).toFixed(2) + " €</p>";
-      }}
-      body += data.stars ? ("<p>Звёзды: " + data.stars + "</p>") : "<p>Звёзды: курс не задан или сумма нулевая</p>";
+      if (data.item_line) body += "<p class='total'>" + esc(data.item_line) + "</p>";
+      if (data.total_line) body += "<p class='total'>" + esc(data.total_line) + "</p>";
+      if (data.stars_line) body += "<p>" + esc(data.stars_line) + "</p>";
       if (data.words) body += "<p class='muted'>" + esc(data.words) + "</p>";
       node.innerHTML = body;
     }}
@@ -485,12 +503,27 @@ def _parse_urlencoded(handler):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _html(self, body, status=200):
+    def _lang(self):
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        picked = (qs.get("lang") or [""])[0]
+        if not picked:
+            cookie = self.headers.get("Cookie") or ""
+            for part in cookie.split(";"):
+                part = part.strip()
+                if part.startswith("lavka_lang="):
+                    picked = part.split("=", 1)[1]
+                    break
+        return normalize_lang(picked)
+
+    def _html(self, body, status=200, lang=None):
         data = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        if lang in ("en", "lt", "ru"):
+            self.send_header("Set-Cookie", "lavka_lang=%s; Path=/; Max-Age=31536000; SameSite=Lax" % lang)
         self.end_headers()
         self.wfile.write(data)
 
@@ -505,15 +538,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        lang = self._lang()
         if path in ("/", "/index.html"):
-            self._html(page())
+            self._html(page(lang=lang), lang=lang)
+            return
+        if path == "/cam":
+            self._html(
+                """<!DOCTYPE html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Camera</title>
+<style>html,body{margin:0;background:#000;color:#9ad7ff;font-family:sans-serif}img{width:100vw;height:100vh;object-fit:contain;background:#000}p{position:absolute;left:12px;bottom:12px;margin:0}</style>
+</head><body><img alt="camera" src="/webcam/stream"><p>%s</p></body></html>"""
+                % (lang, html.escape(t(lang, "cam_hint"))),
+                lang=lang,
+            )
             return
         if path == "/api/status":
             status = dict(read_public_status())
             status.pop("filename", None)
             board = queue_board()
+            state = str(status.get("state") or "").lower()
+            label = t(lang, "printer_" + state) if state else ""
+            if not label or label.startswith("printer_"):
+                label = status.get("state_label") or "—"
+            status["state_label"] = label
             status["queue_count"] = board.get("count") or 0
-            status["queue_wait"] = _short_wait(board)
+            status["queue_wait"] = _short_wait(board, lang)
             self._json(status)
             return
         if path.startswith("/media/") and path.endswith(".jpg"):
@@ -578,10 +626,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        lang = self._lang()
         if path == "/quote":
             length = int(self.headers.get("Content-Length") or 0)
             if length > 52 * 1024 * 1024:
-                self._json({"ok": False, "error": "Файл больше 50 МБ"}, 413)
+                self._json({"ok": False, "error": terr(lang, "Файл больше 50 МБ")}, 413)
                 return
             filename, fields, payload = _parse_multipart(self)
             try:
@@ -590,9 +639,10 @@ class Handler(BaseHTTPRequestHandler):
                     payload,
                     fields.get("plastic", ""),
                     fields.get("shipping", "pickup"),
+                    lang,
                 )
             except ValueError as exc:
-                self._json({"ok": False, "error": str(exc)}, 400)
+                self._json({"ok": False, "error": terr(lang, str(exc))}, 400)
                 return
             body = dict(quote or {})
             body["ok"] = bool(quote)
@@ -601,9 +651,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/quote-same":
             fields = _parse_urlencoded(self)
             try:
-                quote = quote_printing(fields.get("plastic", ""), fields.get("shipping", "pickup"))
+                quote = quote_printing(fields.get("plastic", ""), fields.get("shipping", "pickup"), lang)
             except ValueError as exc:
-                self._json({"ok": False, "error": str(exc)}, 400)
+                self._json({"ok": False, "error": terr(lang, str(exc))}, 400)
                 return
             body = dict(quote or {})
             body["ok"] = bool(quote)
@@ -622,9 +672,9 @@ class Handler(BaseHTTPRequestHandler):
                     fields.get("address", ""),
                 )
             except ValueError as exc:
-                self._html(page(str(exc)), 400)
+                self._html(page(terr(lang, str(exc)), lang=lang), 400, lang=lang)
                 return
-            self._html(page(_accepted(order), quote=customer_quote(order)))
+            self._html(page(_accepted(order, lang), quote=customer_quote(order, lang), lang=lang), lang=lang)
             return
         if path == "/want-same":
             fields = _parse_urlencoded(self)
@@ -638,19 +688,19 @@ class Handler(BaseHTTPRequestHandler):
                     fields.get("address", ""),
                 )
             except ValueError as exc:
-                self._html(page(str(exc), show_want_same=True), 400)
+                self._html(page(terr(lang, str(exc)), show_want_same=True, lang=lang), 400, lang=lang)
                 return
             except OSError:
-                self._html(page("Не удалось сохранить копию", show_want_same=True), 500)
+                self._html(page(terr(lang, "Не удалось сохранить копию"), show_want_same=True, lang=lang), 500, lang=lang)
                 return
-            self._html(page(_accepted(order), quote=customer_quote(order)))
+            self._html(page(_accepted(order, lang), quote=customer_quote(order, lang), lang=lang), lang=lang)
             return
         if path != "/order":
             self.send_error(404)
             return
         length = int(self.headers.get("Content-Length") or 0)
         if length > 52 * 1024 * 1024:
-            self._html(page("Файл больше 50 МБ"), 413)
+            self._html(page(terr(lang, "Файл больше 50 МБ"), lang=lang), 413, lang=lang)
             return
         filename, fields, payload = _parse_multipart(self)
         try:
@@ -665,12 +715,12 @@ class Handler(BaseHTTPRequestHandler):
                 address=fields.get("address", ""),
             )
         except ValueError as exc:
-            self._html(page(str(exc)), 400)
+            self._html(page(terr(lang, str(exc)), lang=lang), 400, lang=lang)
             return
         except OSError:
-            self._html(page("Не удалось сохранить файл"), 500)
+            self._html(page(terr(lang, "Не удалось сохранить файл"), lang=lang), 500, lang=lang)
             return
-        self._html(page(_accepted(order), quote=customer_quote(order)))
+        self._html(page(_accepted(order, lang), quote=customer_quote(order, lang), lang=lang), lang=lang)
 
     def log_message(self, fmt, *args):
         return

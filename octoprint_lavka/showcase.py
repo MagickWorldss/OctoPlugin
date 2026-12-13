@@ -57,7 +57,7 @@ def public_items():
         rows.append(
             {
                 "id": item.get("id"),
-                "title": item.get("title") or "Модель",
+                "title": item.get("title") or "Model",
                 "price_eur": item.get("price_eur") or 0,
                 "note": item.get("note") or "",
                 "has_model": bool(item.get("model")),
@@ -160,3 +160,28 @@ def order_item(item_id, telegram, note, plastic, color, shipping, address="", ch
     )
     pinned = pin_showcase_price(order.get("id"), item.get("price_eur") or 0, item.get("title"))
     return pinned or order
+
+
+def delete_item(item_id):
+    wanted = str(item_id or "")
+    items = _load()
+    kept = []
+    removed = None
+    for item in items:
+        if item.get("id") == wanted and removed is None:
+            removed = item
+            continue
+        kept.append(item)
+    if not removed:
+        return False
+    for key in ("photo", "model"):
+        name = removed.get(key)
+        if not name:
+            continue
+        path = os.path.join(_media_dir(), os.path.basename(name))
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    _save(kept)
+    return True

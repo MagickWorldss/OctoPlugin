@@ -35,16 +35,16 @@ from octoprint_lavka.queue import (
     write_public_status,
     write_stars_price,
 )
-from octoprint_lavka.showcase import add_item
+from octoprint_lavka.showcase import add_item, delete_item, media_file, public_items
 
 _STATE_LABELS = {
-    "Operational": "Готов",
-    "Printing": "Печать",
-    "Paused": "Пауза",
-    "Cancelling": "Отмена",
-    "Error": "Ошибка",
-    "Offline": "Оффлайн",
-    "Connecting": "Подключение",
+    "Operational": "Ready",
+    "Printing": "Printing",
+    "Paused": "Paused",
+    "Cancelling": "Cancelling",
+    "Error": "Error",
+    "Offline": "Offline",
+    "Connecting": "Connecting",
 }
 
 
@@ -97,6 +97,8 @@ class LavkaPlugin(
             telegram_bot_token="",
             owner_user_id=_read_owner_default(),
             stars_price=0,
+            ui_language="en",
+            show_navbar_tab=True,
         )
 
     def _display_name(self):
@@ -149,6 +151,13 @@ class LavkaPlugin(
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write("LAVKA_TELEGRAM_TOKEN=%s\n" % token)
             os.chmod(path, 0o600)
+        lang = str(self._settings.get(["ui_language"]) or "en").strip().lower()
+        if lang not in ("en", "lt", "ru"):
+            lang = "en"
+        lang_path = os.path.join(data_dir(), "language.txt")
+        with open(lang_path, "w", encoding="utf-8") as handle:
+            handle.write(lang + "\n")
+        os.chmod(lang_path, 0o644)
 
     def on_settings_save(self, data):
         if "display_name" in data:
@@ -197,7 +206,7 @@ class LavkaPlugin(
             self._settings.save()
         self._sync_files()
         self._refresh_public_status()
-        self._logger.info("Лавка 0.6.2, название: %s", self._display_name())
+        self._logger.info("Lavka 0.6.3, name: %s", self._display_name())
 
     def on_print_progress(self, storage, path, progress):
         self._refresh_public_status()
@@ -232,17 +241,36 @@ class LavkaPlugin(
             return flask.jsonify(ok=False, error=str(exc)), 400
         return flask.jsonify(ok=True, id=item.get("id"), title=item.get("title"))
 
+    @octoprint.plugin.BlueprintPlugin.route("/media/<item_id>", methods=["GET"])
+    def printed_media(self, item_id):
+        from octoprint.server.util.flask import restricted_access
+
+        @restricted_access
+        def _gate():
+            return None
+
+        gate = _gate()
+        if gate is not None:
+            return gate
+        path = media_file(item_id)
+        if not path:
+            return flask.abort(404)
+        return flask.send_file(path)
+
     def is_api_protected(self):
         return True
 
     def on_api_get(self, request):
         self._refresh_public_status()
-        return dict(orders=for_owner())
+        return dict(orders=for_owner(), printed=public_items())
 
     def get_api_commands(self):
-        return dict(mark=["id"], paid=["id"], ship=["id"], deliver=["id"])
+        return dict(mark=["id"], paid=["id"], ship=["id"], deliver=["id"], delete_printed=["id"])
 
     def on_api_command(self, command, data):
+        if command == "delete_printed":
+            delete_item((data or {}).get("id"))
+            return
         if command == "mark":
             print_name = "вручную"
             try:

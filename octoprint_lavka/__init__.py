@@ -1,6 +1,6 @@
 __plugin_name__ = "Лавка"
 __plugin_pythoncompat__ = ">=3.7,<4"
-__plugin_version__ = "0.6.2"
+__plugin_version__ = "0.6.3"
 
 
 def get_update_information(*args, **kwargs):

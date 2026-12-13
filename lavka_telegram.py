@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from octoprint_lavka.i18n import normalize_lang, t, terr
 from octoprint_lavka.pricing import customer_plain
 from octoprint_lavka.queue import (
     attach_chat,
@@ -169,6 +170,23 @@ class LavkaTelegramBot:
             self.last_event_index = int(state.get("last_event_index") or 0)
         else:
             self.last_event_index = len(events) if isinstance(events, list) else 0
+        self.user_langs = _load_json(os.path.join(_data_dir(), "user_langs.json"), {})
+        if not isinstance(self.user_langs, dict):
+            self.user_langs = {}
+
+    def lang_of(self, user):
+        uid = str((user or {}).get("id") or "")
+        saved = self.user_langs.get(uid)
+        if saved:
+            return normalize_lang(saved)
+        return normalize_lang((user or {}).get("language_code"))
+
+    def set_lang(self, user, lang):
+        uid = str((user or {}).get("id") or "")
+        if not uid:
+            return
+        self.user_langs[uid] = normalize_lang(lang)
+        _save_json(os.path.join(_data_dir(), "user_langs.json"), self.user_langs)
 
     def _safe(self, error):
         return str(error).replace(self.token, "***")
@@ -253,18 +271,18 @@ class LavkaTelegramBot:
         with urllib.request.urlopen(WEBCAM_SNAPSHOT, timeout=15) as resp:
             return resp.read()
 
-    def keyboard(self, user_id):
+    def keyboard(self, user_id, lang="en"):
         rows = [
             [
-                {"text": "Статус", "callback_data": "status"},
-                {"text": "Снимок", "callback_data": "shot"},
+                {"text": t(lang, "btn_status"), "callback_data": "status"},
+                {"text": t(lang, "btn_photo"), "callback_data": "shot"},
             ],
-            [{"text": "Хочу себе такое", "callback_data": "want"}],
+            [{"text": t(lang, "btn_want"), "callback_data": "want"}],
         ]
         url = read_public_url()
         if url.startswith("https://"):
-            rows.insert(1, [{"text": "Смотреть стол", "url": url}])
-            rows.insert(2, [{"text": "Уже напечатано", "url": url.split("#", 1)[0] + "#printed"}])
+            rows.insert(1, [{"text": "Live", "url": url}])
+            rows.insert(2, [{"text": t(lang, "btn_printed"), "url": url.split("#", 1)[0] + "#printed"}])
         if str(user_id) == str(self.owner_id):
             rows.append(
                 [
@@ -276,32 +294,36 @@ class LavkaTelegramBot:
         return {"inline_keyboard": rows}
 
     def welcome(self, chat_id, user):
-        text, _board = place_message(username=(user or {}).get("username") or "", chat_id=(user or {}).get("id") or "")
+        lang = self.lang_of(user)
+        text, _board = place_message(
+            username=(user or {}).get("username") or "",
+            chat_id=(user or {}).get("id") or "",
+            lang=lang,
+        )
         self.send_text(
             chat_id,
-            "Стол, очередь и витрина уже напечатанного. Чужие имена и файлы не показываю.\n\n"
-            "%s\n\n"
-            "Свой номер в очереди виден здесь, если заказ оформлен с этим Telegram.\n"
-            "Когда заказ напечатан, пришлю снимок, таймлапс и оплату. "
-            "В комментарии к переводу будет номер заказа.\n\n"
-            "Кнопка меню открывает ту же страницу, что и сайт."
-            % text,
-            reply_markup=self.keyboard((user or {}).get("id")),
+            t(lang, "welcome", place=text),
+            reply_markup=self.keyboard((user or {}).get("id"), lang),
         )
 
     def status_text(self, user=None):
         user = user or {}
+        lang = self.lang_of(user)
         status = read_public_status()
-        text, _board = place_message(username=user.get("username") or "", chat_id=user.get("id") or "")
-        return "Стол: %s.\n%s" % (status.get("state_label") or "нет данных", text)
+        text, _board = place_message(username=user.get("username") or "", chat_id=user.get("id") or "", lang=lang)
+        label = t(lang, "printer_" + str(status.get("state") or "").lower())
+        if label.startswith("printer_"):
+            label = status.get("state_label") or "—"
+        return "%s\n%s" % (label, text)
 
     def send_snapshot(self, chat_id):
+        lang = normalize_lang(self.user_langs.get(str(chat_id)))
         try:
             data = self.snapshot()
         except (urllib.error.URLError, TimeoutError, OSError):
-            self.send_text(chat_id, "Камера сейчас недоступна.")
+            self.send_text(chat_id, {"en": "Camera is unavailable.", "lt": "Kamera nepasiekiama.", "ru": "Камера сейчас недоступна."}[lang])
             return
-        self.send_photo_bytes(chat_id, "Стол", data)
+        self.send_photo_bytes(chat_id, {"en": "Table", "lt": "Stalas", "ru": "Стол"}[lang], data)
 
     def octo_post(self, path, payload):
         if not self.octo_key:
@@ -390,7 +412,7 @@ class LavkaTelegramBot:
         self.send_text(
             chat_id,
             text,
-            reply_markup=self.keyboard(user.get("id")),
+            reply_markup=self.keyboard(user.get("id"), self.lang_of(user)),
         )
 
     def handle_want_choice(self, chat_id, user, data):
@@ -461,25 +483,24 @@ class LavkaTelegramBot:
             if payload.startswith("pay"):
                 self.offer_stars_invoice(chat_id, user, payload[3:])
             return
+        if text.startswith("/lang"):
+            parts = text.split(maxsplit=1)
+            choice = parts[1].strip() if len(parts) > 1 else ""
+            if normalize_lang(choice) and choice.lower()[:2] in ("en", "lt", "ru"):
+                self.set_lang(user, choice)
+            lang = self.lang_of(user)
+            self.send_text(chat_id, "EN / LT / RU — /lang en", reply_markup=self.keyboard(user.get("id"), lang))
+            return
         if text.startswith("/paysupport"):
             self.remember_user(user)
             self.drafts[chat_id] = {"step": "paysupport", "user": user}
-            self.send_text(
-                chat_id,
-                "Опишите проблему с оплатой одним сообщением. Ответит мастерская. "
-                "Поддержка Telegram с этой покупкой не поможет.",
-            )
+            self.send_text(chat_id, t(self.lang_of(user), "paysupport"))
             return
         if text.startswith("/terms"):
-            self.send_text(
-                chat_id,
-                "Счёт в звёздах приходит после готовой печати и до отправки, только на ваш заказ. "
-                "В него входит то, что вы указали на странице мастерской: модель, пластик, цвет и доставка. "
-                "Оплачивая счёт, вы подтверждаете этот заказ.",
-            )
+            self.send_text(chat_id, t(self.lang_of(user), "terms"))
             return
         if text.startswith("/status"):
-            self.send_text(chat_id, self.status_text(user), reply_markup=self.keyboard(user.get("id")))
+            self.send_text(chat_id, self.status_text(user), reply_markup=self.keyboard(user.get("id"), self.lang_of(user)))
             return
         if text.startswith("/photo"):
             self.send_snapshot(chat_id)
@@ -494,7 +515,7 @@ class LavkaTelegramBot:
         if draft and draft.get("step") == "paysupport" and text and not text.startswith("/"):
             self.forward_paysupport(chat_id, user, text)
             return
-        self.send_text(chat_id, "Кнопки ниже. Если их не видно — нажмите /start.", reply_markup=self.keyboard(user.get("id")))
+        self.send_text(chat_id, "Кнопки ниже. Если их не видно — нажмите /start.", reply_markup=self.keyboard(user.get("id"), self.lang_of(user)))
 
     def handle_callback(self, query):
         user = query.get("from") or {}
@@ -511,7 +532,7 @@ class LavkaTelegramBot:
             self.octo_job_command(chat_id, data)
             return
         if data == "status":
-            self.send_text(chat_id, self.status_text(user), reply_markup=self.keyboard(user.get("id")))
+            self.send_text(chat_id, self.status_text(user), reply_markup=self.keyboard(user.get("id"), self.lang_of(user)))
             return
         if data == "shot":
             self.send_snapshot(chat_id)
@@ -620,19 +641,20 @@ class LavkaTelegramBot:
             if str(chat) == str(self.owner_id):
                 return
             ref = payload.get("number") or ""
+            lang = normalize_lang(self.user_langs.get(str(chat)))
             if etype == "print_started":
-                self.send_text(chat, "Заказ %s отправлен в печать." % ref if ref else "Заказ отправлен в печать.")
+                self.send_text(chat, t(lang, "started_msg", ref=ref or "—"))
                 self.send_snapshot(chat)
             elif etype == "print_failed":
-                self.send_text(chat, "Печать остановилась с ошибкой. Заказ %s снова принят." % ref if ref else "Заказ снова принят.")
+                self.send_text(chat, t(lang, "failed_msg", ref=ref or "—"))
             elif etype == "print_cancelled":
-                self.send_text(chat, "Печать отменена. Заказ %s снова принят." % ref if ref else "Заказ снова принят.")
+                self.send_text(chat, t(lang, "cancelled_msg", ref=ref or "—"))
             elif etype == "order_paid":
-                self.send_text(chat, "Заказ %s: оплачено. Дальше отправка." % ref if ref else "Оплачено. Дальше отправка.")
+                self.send_text(chat, t(lang, "paid_msg", ref=ref or "—"))
             elif etype == "order_shipped":
-                self.send_text(chat, "Заказ %s отправлен." % ref if ref else "Заказ отправлен.")
+                self.send_text(chat, t(lang, "shipped_msg", ref=ref or "—"))
             elif etype == "order_delivered":
-                self.send_text(chat, "Заказ %s доставлен." % ref if ref else "Заказ доставлен.")
+                self.send_text(chat, t(lang, "delivered_msg", ref=ref or "—"))
         except (RuntimeError, urllib.error.URLError, TimeoutError, OSError):
             pass
 
@@ -653,21 +675,16 @@ class LavkaTelegramBot:
         if not pay_url.startswith("https://"):
             pay_url = ""
         ref = order_ref(order) if order else (order_id or "")
-        text = "Заказ %s напечатан." % ref if ref else "Заказ напечатан."
+        lang = normalize_lang(self.user_langs.get(str(chat)))
+        text = t(lang, "printed_head", ref=ref or "—")
         link = revolut_payment_url(pay_url, total, ref) if pay_url and money and ref else ""
         if link:
-            text += (
-                "\nК переводу %s. В комментарии к платежу должно быть: %s\n%s"
-                % (money, ref, link)
-            )
+            text += "\n" + t(lang, "pay_transfer", money=money, ref=ref, link=link)
         elif pay_url and money and ref:
-            text += (
-                "\nК переводу %s. В комментарии к платежу напишите: %s\n%s"
-                % (money, ref, pay_url)
-            )
+            text += "\n" + t(lang, "pay_transfer", money=money, ref=ref, link=pay_url)
         if stars >= 1:
-            text += "\nЛибо звёздами внутри Telegram. Условия: /terms. Вопрос: /paysupport."
-        plain = customer_plain(order)
+            text += "\n" + t(lang, "pay_stars")
+        plain = customer_plain(order, lang)
         if plain:
             text = text + "\n\n" + plain
         rows = []
@@ -706,7 +723,7 @@ class LavkaTelegramBot:
             stars,
         )
         if error:
-            self.send_text(chat_id, error)
+            self.send_text(chat_id, terr(self.lang_of(user), error))
             if (
                 stars < 1
                 and order
@@ -746,7 +763,7 @@ class LavkaTelegramBot:
         )
         payload = {"pre_checkout_query_id": query.get("id"), "ok": "false" if error else "true"}
         if error:
-            payload["error_message"] = error[:200]
+            payload["error_message"] = terr(self.lang_of(user), error)[:200]
         self.api("answerPreCheckoutQuery", payload)
 
     def handle_successful_payment(self, message):
