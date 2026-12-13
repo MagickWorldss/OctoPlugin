@@ -4,6 +4,8 @@ import re
 import shutil
 import uuid
 from datetime import datetime, timezone
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from octoprint_lavka.i18n import t
@@ -13,6 +15,7 @@ from octoprint_lavka.pricing import (
     customer_quote,
     density_for_name,
     exact_from_stored,
+    gcode_grams_hours_from_path,
     model_volume_cm3,
     normalize_rates,
     owner_price_text,
@@ -382,6 +385,11 @@ def _save(handle, orders):
     json.dump(orders, handle, ensure_ascii=False, indent=2)
     handle.flush()
     os.chmod(_queue_path(), 0o600)
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        try:
+            os.chown(_queue_path(), 1000, 1000)
+        except OSError:
+            pass
 
 
 def _with_queue(mutator):
@@ -423,6 +431,16 @@ def stem(name):
         if base.endswith(ext):
             base = base[: -len(ext)]
     return base.strip()
+
+
+def same_model(left, right):
+    a = stem(left)
+    b = stem(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return a.endswith("_" + b) or b.endswith("_" + a)
 
 
 def status_key(order):
@@ -640,7 +658,7 @@ def add_order(
         return order
 
     try:
-        return _with_queue(mutate)
+        saved = _with_queue(mutate)
     except Exception:
         if path:
             try:
@@ -648,6 +666,8 @@ def add_order(
             except OSError:
                 pass
         raise
+    announce_order(saved)
+    return saved
 
 
 def duplicate_order_from_printing(
@@ -711,7 +731,9 @@ def duplicate_order_from_printing(
         orders.append(new_order)
         return new_order
 
-    return _with_queue(mutate)
+    saved = _with_queue(mutate)
+    announce_order(saved)
+    return saved
 
 
 def attach_chat(username, chat_id):
@@ -761,7 +783,7 @@ def match_print(print_name):
         for order in orders:
             if order.get("status") != "new":
                 continue
-            if stem(order.get("original_name")) == target:
+            if same_model(print_name, order.get("original_name")):
                 order["status"] = "printing"
                 order["print_name"] = os.path.basename(print_name)[:120]
                 return order
@@ -904,9 +926,8 @@ def orders_awaiting_exact(print_name):
         return []
     rows = []
     for order in list_orders():
-        names = {stem(order.get("original_name")), stem(order.get("print_name"))}
-        names.discard("")
-        if target not in names:
+        names = [order.get("original_name"), order.get("print_name")]
+        if not any(same_model(print_name, name) for name in names):
             continue
         if order.get("pricing_mode") == "exact" or order.get("paid_at"):
             continue
@@ -1059,42 +1080,27 @@ def queue_board(order_id=None, username="", chat_id=""):
 
 
 def _order_hours(order, grams_per_hour):
-    hours = order.get("hours")
+    del grams_per_hour
+    hours = (order or {}).get("hours")
     try:
         if hours:
             return max(0.0, float(hours))
-    except (TypeError, ValueError):
-        pass
-    grams = order.get("grams_exact")
-    if not grams:
-        grams = order.get("grams_estimate")
-    try:
-        if grams and float(grams) > 0 and grams_per_hour > 0:
-            return float(grams) / float(grams_per_hour)
     except (TypeError, ValueError):
         return None
     return None
 
 
 def format_queue_wait(board, lang="en"):
-    hours = float(board.get("hours") or 0)
-    if hours <= 0:
-        text = {
-            "en": "queue time appears once a model has volume or a slice",
-            "lt": "eilės laikas atsiras, kai modelis turės tūrį arba pjūvį",
-            "ru": "время очереди появится, когда у моделей будет объём или нарезка",
-        }.get(lang, "")
-        if not text:
-            text = t("en", "wait_unknown")
-    elif hours < 1:
-        text = t(lang, "wait_min", n=max(1, int(round(hours * 60))))
-    else:
-        text = t(lang, "wait_hours", n=("%.1f" % hours))
+    count = int(board.get("count") or 0)
     unknown = int(board.get("unknown") or 0)
-    if unknown:
-        extra = {"en": "Unestimated: %d", "lt": "Be įverčio: %d", "ru": "Без оценки: %d"}.get(lang, "Unestimated: %d")
-        text += ". " + (extra % unknown)
-    return text
+    hours = float(board.get("hours") or 0)
+    if count <= 0:
+        return t(lang, "wait_unknown")
+    if unknown or hours <= 0:
+        return t(lang, "wait_calculating")
+    if hours < 1:
+        return t(lang, "wait_min", n=max(1, int(round(hours * 60))))
+    return t(lang, "wait_hours", n=("%.1f" % hours))
 
 
 def place_message(order_id=None, username="", chat_id="", lang="en"):
@@ -1158,3 +1164,194 @@ def finish_print(print_name, status):
         return found
 
     return _with_queue(mutate)
+
+
+def remember_print_time(order_id, hours, source=""):
+    try:
+        hours = round(float(hours), 4)
+    except (TypeError, ValueError):
+        return None
+    if hours <= 0:
+        return None
+
+    def mutate(orders):
+        for order in orders:
+            if order.get("id") != order_id:
+                continue
+            order["hours"] = hours
+            if source:
+                order["slice_name"] = os.path.basename(source)[:120]
+            return dict(order)
+        return None
+
+    return _with_queue(mutate)
+
+
+def sync_known_slices():
+    folders = []
+    for path in ("/octoprint/octoprint/uploads", "/opt/stacks/octoprint/octoprint/uploads"):
+        if os.path.isdir(path) and path not in folders:
+            folders.append(path)
+    updated = 0
+    for order in list_orders():
+        if order.get("status") not in ("new", "printing"):
+            continue
+        if order.get("hours"):
+            continue
+        found = None
+        found_hours = None
+        for folder in folders:
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                if not name.lower().endswith((".gcode", ".bgcode")):
+                    continue
+                if not same_model(name, order.get("original_name")):
+                    continue
+                _grams, hours = gcode_grams_hours_from_path(os.path.join(folder, name))
+                if hours and hours > 0:
+                    found = name
+                    found_hours = hours
+                    break
+            if found:
+                break
+        if not found_hours:
+            continue
+        remember_print_time(order.get("id"), found_hours, found)
+        updated += 1
+    return updated
+
+
+def _octo_filename(order):
+    number = order.get("number") or order.get("id") or "x"
+    original = os.path.basename(order.get("original_name") or "model.stl")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", original).strip("._")[:80] or "model.stl"
+    return "%s_%s" % (number, safe)
+
+
+def _read_api_key():
+    path = "/opt/stacks/octoprint/octoprint/config.yaml"
+    try:
+        with open(path, encoding="utf-8") as handle:
+            in_api = False
+            for line in handle:
+                if line.startswith("api:"):
+                    in_api = True
+                    continue
+                if in_api and line.startswith(" ") and line.strip().startswith("key:"):
+                    return line.split(":", 1)[1].strip().strip("'\"")
+                if in_api and line and not line.startswith(" "):
+                    break
+    except OSError:
+        return ""
+    return ""
+
+
+def _patch_order(order_id, **fields):
+    def mutate(orders):
+        for order in orders:
+            if order.get("id") != order_id:
+                continue
+            order.update(fields)
+            return dict(order)
+        return None
+
+    return _with_queue(mutate)
+
+
+def publish_order_file(order):
+    order = order or {}
+    stored = os.path.basename(order.get("stored_name") or "")
+    src = os.path.join(data_dir(), "uploads", stored) if stored else ""
+    if not src or not os.path.isfile(src):
+        return ""
+    key = _read_api_key()
+    if not key:
+        return ""
+    filename = order.get("octo_name") or _octo_filename(order)
+    boundary = "----LavkaFile7f3c"
+    with open(src, "rb") as handle:
+        content = handle.read()
+    body = b""
+    for field, value in (("select", "false"), ("print", "false")):
+        body += (
+            "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (boundary, field, value)
+        ).encode()
+    body += (
+        "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\n" % (boundary, filename)
+    ).encode()
+    body += content + ("\r\n--%s--\r\n" % boundary).encode()
+    req = urllib.request.Request(
+        "http://127.0.0.1:5000/api/files/local",
+        data=body,
+        headers={"Content-Type": "multipart/form-data; boundary=" + boundary, "X-Api-Key": key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code != 409:
+            return ""
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return ""
+    patched = _patch_order(order.get("id"), octo_name=filename)
+    if patched:
+        order["octo_name"] = filename
+    return filename
+
+
+def _ping_octoprint(order):
+    key = _read_api_key()
+    if not key or not order:
+        return
+    body = json.dumps({"command": "arrived", "id": order.get("id") or ""}).encode()
+    req = urllib.request.Request(
+        "http://127.0.0.1:5000/api/plugin/lavka",
+        data=body,
+        headers={"Content-Type": "application/json", "X-Api-Key": key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return
+
+
+def announce_order(order):
+    order = order or {}
+    if not order.get("id") or order.get("notified"):
+        return order
+    octo_name = publish_order_file(order) or order.get("octo_name") or ""
+    push_event(
+        "order_new",
+        {
+            "order_id": order.get("id"),
+            "number": order_ref(order),
+            "name": order.get("original_name") or "",
+            "stored_name": order.get("stored_name") or "",
+            "octo_name": octo_name,
+            "plastic": order.get("plastic") or "",
+            "color": order.get("color") or "",
+            "telegram": order.get("telegram") or "",
+            "chat_id": order.get("chat_id") or "",
+        },
+    )
+    fresh = find_order(order.get("id")) or order
+    _ping_octoprint(fresh)
+    return _patch_order(order.get("id"), notified=True, octo_name=octo_name) or fresh
+
+
+def announce_pending():
+    sent = []
+    for order in list_orders():
+        if order.get("notified"):
+            continue
+        if order.get("status") not in ("new", "printing"):
+            continue
+        sent.append(announce_order(order))
+    return sent

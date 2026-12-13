@@ -17,6 +17,7 @@ from octoprint_lavka.queue import (
     duplicate_order_from_printing,
     materials_for_public,
     place_message,
+    format_queue_wait,
     queue_board,
     quote_preview,
     quote_printing,
@@ -43,12 +44,7 @@ def _accepted(order, lang="en"):
 
 
 def _short_wait(board, lang="en"):
-    hours = float(board.get("hours") or 0)
-    if hours <= 0:
-        return t(lang, "wait_unknown")
-    if hours < 1:
-        return t(lang, "wait_min", n=max(1, int(round(hours * 60))))
-    return t(lang, "wait_hours", n=("%.1f" % hours))
+    return format_queue_wait(board, lang)
 
 
 def _gallery_html(lang="en"):
@@ -182,8 +178,12 @@ def _quote_html(quote, element_id):
     parts = ['<div id="%s" class="quote">' % element_id, "<h2>%s</h2>" % html.escape(quote.get("label") or "")]
     for line in quote.get("lines") or []:
         parts.append(
-            "<p><strong>%s.</strong> %s</p>"
-            % (html.escape(line.get("name") or ""), html.escape(line.get("detail") or ""))
+            "<p class='row'><span>%s</span><b>%s</b></p><p class='fine'>%s</p>"
+            % (
+                html.escape(line.get("name") or ""),
+                html.escape(line.get("amount") or ""),
+                html.escape(line.get("detail") or ""),
+            )
         )
     if quote.get("item_line"):
         parts.append("<p class='total'>%s</p>" % html.escape(quote["item_line"]))
@@ -235,87 +235,81 @@ def page(message="", show_want_same=False, quote=None, lang="en"):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name}</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700&family=Sora:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560&family=Outfit:wght@400;560&display=swap">
 <style>
-  :root {{ color-scheme: dark; }}
-  body {{ margin: 0; background: #070b12; color: #d7fff8;
-         font-family: Sora, "Segoe UI", sans-serif;
-         background-image: linear-gradient(180deg, rgba(255,43,214,0.08), transparent 28%),
-           linear-gradient(90deg, rgba(61,255,232,0.05) 1px, transparent 1px),
-           linear-gradient(rgba(61,255,232,0.05) 1px, transparent 1px);
-         background-size: auto, 28px 28px, 28px 28px; }}
-  header, form, section {{ padding: 16px 18px; }}
-  h1, h2 {{ font-family: Orbitron, Sora, sans-serif; font-weight: 500; letter-spacing: 0.04em; }}
-  h1 {{ margin: 0; color: #3dffe8; text-shadow: 0 0 18px rgba(61,255,232,0.45); }}
-  h2 {{ font-size: 1.05rem; margin: 0 0 10px; color: #ff7ae6; }}
-  p {{ margin: 4px 0 0; color: #b7c9d6; }}
-  .muted {{ color: #7f93a8; font-size: 0.92rem; }}
-  footer {{ margin: 28px 0 8px; }}
-  a {{ color: #3dffe8; }}
-  .kicker {{ color: #ff2bd6; font-family: Orbitron, sans-serif; font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase; }}
-  .langs {{ display: flex; gap: 8px; }}
-  .langs a {{ border: 1px solid #24515c; padding: 4px 8px; text-decoration: none; }}
-  .langs a.on {{ border-color: #3dffe8; color: #071018; background: #3dffe8; }}
-  .stage {{ position: relative; background: #05070d; border-bottom: 1px solid #1d3b48; }}
-  .stage img {{ display: block; width: 100%; height: auto; min-height: 120px; }}
+  :root {{ color-scheme: light; --ink: #1c1915; --paper: #f4efe6; --sheet: #fffaf3; --line: #d9cfc0; --stamp: #8c2f2a; --live: #1f6b45; }}
+  body {{ margin: 0; background: var(--paper); color: var(--ink); font-family: Outfit, "Segoe UI", sans-serif; font-size: 17px; line-height: 1.45; }}
+  h1, h2 {{ font-family: Fraunces, Georgia, serif; font-weight: 560; letter-spacing: 0; }}
+  h1 {{ margin: 0; font-size: 2.1rem; }}
+  h2 {{ font-size: 1.45rem; margin: 0 0 8px; }}
+  p {{ margin: 6px 0 0; }}
+  a {{ color: var(--stamp); }}
+  .top {{ display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 18px 22px 12px; }}
+  .kicker {{ margin: 0 0 4px; color: var(--stamp); font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase; }}
+  .langs {{ display: flex; gap: 6px; }}
+  .langs a {{ border: 1px solid var(--line); color: var(--ink); padding: 6px 10px; text-decoration: none; background: var(--sheet); }}
+  .langs a.on {{ background: var(--ink); color: var(--paper); border-color: var(--ink); }}
+  .stage {{ position: relative; background: #111; margin: 0 22px; border-radius: 18px; overflow: hidden; min-height: 68vh; }}
+  .stage img {{ display: block; width: 100%; height: 68vh; object-fit: cover; background: #111; }}
   .overlay {{
-    position: absolute; left: 12px; bottom: 12px; right: 12px;
-    background: rgba(5, 10, 18, 0.82); padding: 10px 12px; border: 1px solid #3dffe8;
-    box-shadow: 0 0 16px rgba(61,255,232,0.25);
-    display: flex; flex-wrap: wrap; gap: 8px 16px; font-family: Orbitron, sans-serif; font-size: 0.85rem;
+    position: absolute; left: 14px; right: 14px; bottom: 14px;
+    display: flex; flex-wrap: wrap; gap: 8px;
   }}
-  .overlay strong {{ color: #3dffe8; }}
-  .board {{ display: flex; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #1d3b48; }}
-  .board article {{ flex: 1; min-width: 180px; border: 1px solid #24515c; padding: 12px 14px; background: rgba(8,16,28,0.85); }}
-  .board strong {{ display: block; color: #3dffe8; font-family: Orbitron, sans-serif; font-size: 1.4rem; }}
-  form, .bot-cta, .gallery {{ border-top: 1px solid #1d3b48; }}
-  label {{ display: block; margin: 12px 0 4px; color: #9ad7ff; }}
-  input, textarea, select {{ width: 100%; max-width: 460px; box-sizing: border-box;
-                    padding: 8px; border: 1px solid #24515c; border-radius: 0;
-                    background: #0c121c; color: #e8fff9; font: inherit; }}
-  button {{ margin-top: 14px; margin-right: 8px; border: 1px solid #3dffe8; border-radius: 0; padding: 8px 16px;
-           background: #3dffe8; color: #071018; font-family: Orbitron, sans-serif; letter-spacing: 0.04em; cursor: pointer; }}
-  button.secondary {{ background: transparent; color: #ff7ae6; border-color: #ff2bd6; }}
-  .notice {{ color: #3dffe8; }}
-  .quote {{ margin: 12px 0; padding: 12px; border: 1px solid #ff2bd6; background: rgba(255,43,214,0.06); max-width: 460px; }}
-  .quote h2 {{ font-size: 0.95rem; }}
-  .quote .total {{ color: #3dffe8; }}
-  a, .bot-link {{ color: #3dffe8; }}
-  .actions {{ padding: 0 18px 8px; }}
+  .chip {{ background: rgba(244,239,230,0.94); color: var(--ink); border-radius: 999px; padding: 8px 14px; font-size: 0.95rem; }}
+  .chip strong {{ font-size: 1.05rem; }}
+  .live {{ display: inline-flex; align-items: center; gap: 8px; }}
+  .live i {{ width: 9px; height: 9px; border-radius: 50%; background: var(--live); display: inline-block; }}
+  main {{ max-width: 760px; margin: 0 auto; padding: 22px; }}
+  form.order, .gallery, .bot-cta, footer {{ background: var(--sheet); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin: 14px 0; }}
+  .card form {{ margin: 0; }}
+  label {{ display: block; margin: 14px 0 6px; font-weight: 560; }}
+  input, textarea, select {{ width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); font: inherit; }}
+  button {{ margin-top: 16px; margin-right: 8px; border: 0; border-radius: 999px; padding: 12px 18px; background: var(--ink); color: var(--paper); font: inherit; font-weight: 560; cursor: pointer; }}
+  button.secondary {{ background: transparent; color: var(--ink); border: 1px solid var(--line); }}
+  .notice {{ color: var(--stamp); }}
+  .muted, .fine {{ color: #5e564c; font-size: 0.92rem; }}
+  .quote {{ margin: 14px 0; }}
+  .quote .row, .quote .total {{ display: flex; justify-content: space-between; gap: 12px; margin: 8px 0 0; }}
+  .quote .total {{ border-top: 1px solid var(--line); padding-top: 8px; font-size: 1.15rem; }}
+  .actions {{ margin: 12px 0 0; }}
   .cards {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }}
-  .card {{ border: 1px solid #24515c; background: #0b1018; padding: 10px; }}
-  .card img {{ width: 100%; height: 180px; object-fit: cover; background: #05070d; display: block; }}
-  .card strong {{ color: #3dffe8; font-family: Orbitron, sans-serif; }}
-  dialog {{ border: 1px solid #3dffe8; padding: 18px; max-width: 440px; background: #0c121c; color: #d7fff8; }}
-  dialog::backdrop {{ background: rgba(0,0,0,0.72); }}
+  .card {{ border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: #fff; }}
+  .card img {{ width: 100%; height: 180px; object-fit: cover; border-radius: 8px; background: #111; display: block; }}
+  dialog {{ border: 1px solid var(--line); border-radius: 16px; padding: 18px; max-width: 480px; background: var(--sheet); color: var(--ink); }}
+  dialog::backdrop {{ background: rgba(28,25,21,0.45); }}
+  @media (max-width: 700px) {{
+    .stage, .stage img {{ min-height: 52vh; height: 52vh; }}
+    .stage {{ margin: 0 10px; }}
+    main {{ padding: 12px; }}
+    h1 {{ font-size: 1.7rem; }}
+  }}
 </style>
 </head>
 <body>
-<header>
-  <p class="kicker">Smokier grid</p>
+<header class="top">
+  <div>
+    <p class="kicker">Live</p>
+    <h1>{name}</h1>
+    <p>{html.escape(t(lang, "tagline"))}</p>
+  </div>
   <nav class="langs">
     <a href="?lang=en" class="{'on' if lang == 'en' else ''}">EN</a>
     <a href="?lang=lt" class="{'on' if lang == 'lt' else ''}">LT</a>
     <a href="?lang=ru" class="{'on' if lang == 'ru' else ''}">RU</a>
   </nav>
-  <h1>{name}</h1>
-  <p>{html.escape(t(lang, "tagline"))}</p>
 </header>
-<section class="board" id="queue-board">
-  <article><span>{html.escape(t(lang, "in_queue"))}</span><strong id="q-count">{queue_count}</strong></article>
-  <article><span>{html.escape(t(lang, "until_done"))}</span><strong id="q-wait">{queue_wait}</strong></article>
-</section>
 <div class="stage">
   <img id="stream" alt="{html.escape(t(lang, "table_alt"))}" src="/webcam/stream">
   <div class="overlay" id="status-overlay">
-    <span><strong id="st-state">{overlay}</strong></span>
-    <span id="st-progress">{progress}%</span>
+    <span class="chip live"><i></i><strong id="st-state">{overlay}</strong> <span id="st-progress">{progress}%</span></span>
+    <span class="chip">{html.escape(t(lang, "in_queue"))} <strong id="q-count">{queue_count}</strong></span>
+    <span class="chip">{html.escape(t(lang, "until_done"))} <strong id="q-wait">{queue_wait}</strong></span>
   </div>
 </div>
+<main>
 <div class="actions">{want_btn}</div>
-{_bot_block(lang)}
 {gallery}
-<form method="post" action="/order" enctype="multipart/form-data">
+<form class="order" method="post" action="/order" enctype="multipart/form-data">
   <h2>{html.escape(t(lang, "order_title"))}</h2>
   {notice}
   <label for="model">{html.escape(t(lang, "file"))}</label>
@@ -336,11 +330,13 @@ def page(message="", show_want_same=False, quote=None, lang="en"):
   <textarea id="note" name="note" rows="3" maxlength="280"></textarea>
   <button type="submit">{html.escape(t(lang, "submit"))}</button>
 </form>
+{_bot_block(lang)}
 <footer>
   <p class="muted">{html.escape(t(lang, "donate"))} <a href="https://revolut.me/smokier">Revolut</a> · <a href="https://paypal.me/Rubasheuski">PayPal</a>. {html.escape(t(lang, "donate_note"))}</p>
 </footer>
+</main>
 <dialog id="want-dialog">
-  <form method="post" action="/want-same">
+  <form class="order" method="post" action="/want-same">
     <h2>{html.escape(t(lang, "want_title"))}</h2>
     <p class="muted">{html.escape(t(lang, "want_help"))}</p>
     <label for="w-plastic">{html.escape(t(lang, "spool"))}</label>
@@ -367,8 +363,8 @@ def page(message="", show_want_same=False, quote=None, lang="en"):
       tg.ready();
       tg.expand();
       try {{
-        tg.setHeaderColor("#070b12");
-        tg.setBackgroundColor("#070b12");
+        tg.setHeaderColor("#f4efe6");
+        tg.setBackgroundColor("#f4efe6");
       }} catch (e) {{}}
       var user = tg.initDataUnsafe && tg.initDataUnsafe.user;
       if (user && user.username) {{
@@ -417,7 +413,8 @@ def page(message="", show_want_same=False, quote=None, lang="en"):
       node.hidden = false;
       var body = "<h2>" + esc(data.label || "estimate") + "</h2>";
       data.lines.forEach(function (line) {{
-        body += "<p><strong>" + esc(line.name) + ".</strong> " + esc(line.detail) + "</p>";
+        body += "<p class='row'><span>" + esc(line.name) + "</span><b>" + esc(line.amount || "") + "</b></p>";
+        if (line.detail) body += "<p class='fine'>" + esc(line.detail) + "</p>";
       }});
       if (data.item_line) body += "<p class='total'>" + esc(data.item_line) + "</p>";
       if (data.total_line) body += "<p class='total'>" + esc(data.total_line) + "</p>";

@@ -603,9 +603,52 @@ class LavkaTelegramBot:
         found = self.chat_id_for_telegram(payload.get("telegram"))
         return int(found) if str(found or "").isdigit() or isinstance(found, int) else None
 
+    def send_document(self, chat_id, path, filename, caption):
+        with open(path, "rb") as handle:
+            data = handle.read()
+        self.api(
+            "sendDocument",
+            {"chat_id": chat_id, "caption": caption[:1000]},
+            files={"document": (filename or "model.stl", data, "application/octet-stream")},
+        )
+
+    def owner_lang(self):
+        try:
+            saved = open(os.path.join(_data_dir(), "language.txt"), encoding="utf-8").read().strip()
+        except OSError:
+            saved = ""
+        if saved:
+            return normalize_lang(saved)
+        return normalize_lang(self.user_langs.get(str(self.owner_id)))
+
     def dispatch_event(self, event):
         etype = event.get("type")
         payload = event.get("payload") or {}
+        if etype == "order_new":
+            if not self.owner_id:
+                return
+            lang = self.owner_lang()
+            text = t(
+                lang,
+                "order_new",
+                ref=payload.get("number") or payload.get("order_id") or "—",
+                name=payload.get("name") or "—",
+                plastic=payload.get("plastic") or "—",
+                color=payload.get("color") or "—",
+                octo=payload.get("octo_name") or payload.get("name") or "—",
+            )
+            try:
+                self.send_text(int(self.owner_id), text, reply_markup=self.keyboard(self.owner_id, lang))
+            except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+                pass
+            stored = os.path.basename(payload.get("stored_name") or "")
+            path = os.path.join(_data_dir(), "uploads", stored) if stored else ""
+            if path and os.path.isfile(path):
+                try:
+                    self.send_document(int(self.owner_id), path, payload.get("name") or stored, payload.get("name") or "")
+                except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+                    pass
+            return
         labels = {
             "print_started": "отправлен в печать",
             "print_paused": "пауза",

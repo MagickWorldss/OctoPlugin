@@ -1,0 +1,13 @@
+[Unit]
+Description=Lavka public camera page
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/OctoPlugin
+ExecStart=/usr/bin/python3 %h/OctoPlugin/lavka_public.py
+Environment=PYTHONPATH=%h/OctoPlugin
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

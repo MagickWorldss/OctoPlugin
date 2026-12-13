@@ -649,9 +649,9 @@ def customer_quote(order, lang="en"):
     )
     if order.get("plastic_eur") is None or (not exact and not order.get("volume_known", False)):
         lines = [
-            {"name": t(lang, "plastic"), "detail": t(lang, "plastic_unknown")},
-            {"name": t(lang, "labor"), "detail": t(lang, "labor_unknown")},
-            {"name": t(lang, "shipping"), "detail": shipping_detail},
+            {"name": t(lang, "plastic"), "detail": t(lang, "plastic_unknown"), "amount": "—"},
+            {"name": t(lang, "labor"), "detail": t(lang, "labor_unknown"), "amount": "—"},
+            {"name": t(lang, "shipping"), "detail": shipping_detail, "amount": _eur(order.get("shipping_eur"))},
         ]
         words = t(lang, "words_unknown")
         total = None
@@ -667,6 +667,7 @@ def customer_quote(order, lang="en"):
                     rate=_trim(order.get("euro_per_gram") or 0, 4),
                     money=_eur(order.get("plastic_eur")),
                 ),
+                "amount": _eur(order.get("plastic_eur")),
             },
             {
                 "name": t(lang, "labor"),
@@ -677,8 +678,9 @@ def customer_quote(order, lang="en"):
                     rate=_trim(order.get("labor_per_hour") or 0, 4),
                     money=_eur(order.get("labor_eur")),
                 ),
+                "amount": _eur(order.get("labor_eur")),
             },
-            {"name": t(lang, "shipping"), "detail": shipping_detail},
+            {"name": t(lang, "shipping"), "detail": shipping_detail, "amount": _eur(order.get("shipping_eur"))},
         ]
         words = t(lang, "words_exact")
         total = order.get("total_eur")
@@ -696,6 +698,7 @@ def customer_quote(order, lang="en"):
                     rate=_trim(order.get("euro_per_gram") or 0, 4),
                     money=_eur(order.get("plastic_eur")),
                 ),
+                "amount": _eur(order.get("plastic_eur")),
             },
             {
                 "name": t(lang, "labor"),
@@ -706,8 +709,9 @@ def customer_quote(order, lang="en"):
                     rate=_trim(order.get("labor_per_gram") or 0, 4),
                     money=_eur(order.get("labor_eur")),
                 ),
+                "amount": _eur(order.get("labor_eur")),
             },
-            {"name": t(lang, "shipping"), "detail": shipping_detail},
+            {"name": t(lang, "shipping"), "detail": shipping_detail, "amount": _eur(order.get("shipping_eur"))},
         ]
         words = t(lang, "words_estimate")
         total = order.get("total_eur")
@@ -730,6 +734,8 @@ def customer_quote(order, lang="en"):
         item = None
     if item is None:
         item_line = ""
+    elif order.get("minimum_applied"):
+        item_line = t(lang, "item_floor", amount=_eur(order.get("minimum_eur")), was=_eur(item))
     else:
         item_line = t(lang, "item_line", amount=_eur(item))
     if total is None:

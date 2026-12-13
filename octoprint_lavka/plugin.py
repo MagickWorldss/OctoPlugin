@@ -21,8 +21,10 @@ from octoprint_lavka.queue import (
     finish_print,
     for_owner,
     mark_printing,
+    find_order,
     find_printing_order,
     match_print,
+    remember_print_time,
     order_ref,
     orders_awaiting_exact,
     push_event,
@@ -206,6 +208,12 @@ class LavkaPlugin(
             self._settings.save()
         self._sync_files()
         self._refresh_public_status()
+        try:
+            from octoprint_lavka.queue import sync_known_slices
+
+            sync_known_slices()
+        except Exception:
+            self._logger.exception("slice time")
         self._logger.info("Lavka 0.6.3, name: %s", self._display_name())
 
     def on_print_progress(self, storage, path, progress):
@@ -257,6 +265,24 @@ class LavkaPlugin(
             return flask.abort(404)
         return flask.send_file(path)
 
+    @octoprint.plugin.BlueprintPlugin.route("/orderfile/<order_id>", methods=["GET"])
+    def order_file(self, order_id):
+        from octoprint.server.util.flask import restricted_access
+
+        @restricted_access
+        def _gate():
+            return None
+
+        gate = _gate()
+        if gate is not None:
+            return gate
+        order = find_order(order_id) or {}
+        stored = os.path.basename(order.get("stored_name") or "")
+        path = os.path.join(data_dir(), "uploads", stored) if stored else ""
+        if not path or not os.path.isfile(path):
+            return flask.abort(404)
+        return flask.send_file(path, as_attachment=True, download_name=order.get("original_name") or stored)
+
     def is_api_protected(self):
         return True
 
@@ -265,9 +291,18 @@ class LavkaPlugin(
         return dict(orders=for_owner(), printed=public_items())
 
     def get_api_commands(self):
-        return dict(mark=["id"], paid=["id"], ship=["id"], deliver=["id"], delete_printed=["id"])
+        return dict(mark=["id"], paid=["id"], ship=["id"], deliver=["id"], delete_printed=["id"], arrived=["id"])
 
     def on_api_command(self, command, data):
+        if command == "arrived":
+            order = find_order((data or {}).get("id")) or {}
+            name = order.get("octo_name") or order.get("original_name") or ""
+            if name:
+                self._plugin_manager.send_plugin_message(
+                    self._identifier,
+                    {"type": "order", "text": "File to print: %s. It is in Files." % name},
+                )
+            return
         if command == "delete_printed":
             delete_item((data or {}).get("id"))
             return
@@ -338,6 +373,7 @@ class LavkaPlugin(
         if not hours or hours <= 0:
             return
         for order in orders_awaiting_exact(path):
+            remember_print_time(order.get("id"), hours)
             grams = comment_grams
             if not grams and volume is not None and order.get("density"):
                 try:

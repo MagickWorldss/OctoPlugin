@@ -49,7 +49,10 @@
                     <span data-bind="text: $root.statusText($data)"></span>
                 </div>
                 <div class="lavka-order-meta" data-bind="text: '#' + (number || id)"></div>
+                <div class="lavka-order-meta" data-bind="text: (plastic || '') + (color ? ' · ' + color : '')"></div>
+                <div class="lavka-order-meta" data-bind="text: octo_name ? ('Files: ' + octo_name) : ''"></div>
                 <div class="lavka-order-meta" data-bind="text: telegram"></div>
+                <a class="btn btn-small" data-bind="attr: {href: '/plugin/lavka/orderfile/' + id}" data-i18n="download">Download</a>
                 <div class="lavka-order-meta lavka-price" data-bind="text: price_text, visible: price_text"></div>
                 <button type="button" class="btn btn-small" data-bind="click: $root.markOrder, visible: status === 'new'" data-i18n="mark_printing">This is printing</button>
                 <button type="button" class="btn btn-small" data-bind="click: $root.markPaid, visible: status === 'done' && !paid_at" data-i18n="money">Money arrived</button>

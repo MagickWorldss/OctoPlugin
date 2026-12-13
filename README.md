@@ -34,6 +34,8 @@ A camera-only page for a stream window is `/cam`. The public MJPEG address is `/
 
 ## Install
 
+Step by step, including the public page, the bot, and Tailscale, is in [INSTALL.md](INSTALL.md). Do not publish OctoPrint port 5000.
+
 In OctoPrint's plugin manager, use the release archive, or install from the [plugin repository](https://plugins.octoprint.org/) once the listing is accepted:
 
 ```bash
