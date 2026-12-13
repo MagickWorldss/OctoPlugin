@@ -12,6 +12,9 @@ class LavkaPlugin(
     def get_assets(self):
         return dict(js=["js/lavka.js"], css=["css/lavka.css"])
 
+    def is_template_autoescaped(self):
+        return True
+
     def on_after_startup(self):
         self._logger.info("Лавка 0.1.0: вкладка с камерой и состоянием печати")
 
