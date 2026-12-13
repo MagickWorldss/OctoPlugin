@@ -17,6 +17,7 @@ from octoprint_lavka.queue import (
     mark_order_paid,
     materials_for_public,
     order_owned_by,
+    place_message,
     read_public_status,
     stars_checkout_error,
 )
@@ -261,6 +262,7 @@ class LavkaTelegramBot:
         url = read_public_url()
         if url.startswith("https://"):
             rows.insert(1, [{"text": "Смотреть стол", "url": url}])
+            rows.insert(2, [{"text": "Уже напечатано", "url": url.split("#", 1)[0] + "#printed"}])
         if str(user_id) == str(self.owner_id):
             rows.append(
                 [
@@ -271,26 +273,25 @@ class LavkaTelegramBot:
             )
         return {"inline_keyboard": rows}
 
-    def welcome(self, chat_id, user_id):
+    def welcome(self, chat_id, user):
+        text, _board = place_message(username=(user or {}).get("username") or "", chat_id=(user or {}).get("id") or "")
         self.send_text(
             chat_id,
-            "Здесь видно, что происходит на столе, без чужих заказов и контактов.\n\n"
-            "Когда оставите модель на сайте и укажете этот же Telegram, я напишу, "
-            "что печать началась и что она готова, и пришлю снимок и таймлапс.\n\n"
-            "Оплата — звёздами, отдельным счётом на ваш заказ, когда печать уже готова "
-            "и ещё не отправлена.\n\n"
-            "Если на столе печатается чужая модель и она понравилась — «Хочу себе такое» "
-            "поставит такую же в очередь.\n\n"
-            "Живое видео открывается кнопкой «Смотреть стол».",
-            reply_markup=self.keyboard(user_id),
+            "Стол, очередь и витрина уже напечатанного. Чужие имена и файлы не показываю.\n\n"
+            "%s\n\n"
+            "Свой номер в очереди виден здесь, если заказ оформлен с этим Telegram.\n"
+            "Когда печать готова, пришлю снимок, таймлапс и счёт: звёздами внутри Telegram "
+            "или ссылкой на перевод, если она задана.\n\n"
+            "Кнопка меню открывает ту же страницу, что и сайт."
+            % text,
+            reply_markup=self.keyboard((user or {}).get("id")),
         )
 
-    def status_text(self):
+    def status_text(self, user=None):
+        user = user or {}
         status = read_public_status()
-        label = status.get("state_label") or "нет данных"
-        if status.get("printing"):
-            return "Стол: %s. Чужие имена и очередь не показываю." % label
-        return "Стол: %s." % label
+        text, _board = place_message(username=user.get("username") or "", chat_id=user.get("id") or "")
+        return "Стол: %s.\n%s" % (status.get("state_label") or "нет данных", text)
 
     def send_snapshot(self, chat_id):
         try:
@@ -453,7 +454,7 @@ class LavkaTelegramBot:
         if text.startswith("/start"):
             self.remember_user(user)
             self.drafts.pop(chat_id, None)
-            self.welcome(chat_id, user.get("id"))
+            self.welcome(chat_id, user)
             payload = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
             if payload.startswith("pay"):
                 self.offer_stars_invoice(chat_id, user, payload[3:])
@@ -476,7 +477,7 @@ class LavkaTelegramBot:
             )
             return
         if text.startswith("/status"):
-            self.send_text(chat_id, self.status_text(), reply_markup=self.keyboard(user.get("id")))
+            self.send_text(chat_id, self.status_text(user), reply_markup=self.keyboard(user.get("id")))
             return
         if text.startswith("/photo"):
             self.send_snapshot(chat_id)
@@ -508,7 +509,7 @@ class LavkaTelegramBot:
             self.octo_job_command(chat_id, data)
             return
         if data == "status":
-            self.send_text(chat_id, self.status_text(), reply_markup=self.keyboard(user.get("id")))
+            self.send_text(chat_id, self.status_text(user), reply_markup=self.keyboard(user.get("id")))
             return
         if data == "shot":
             self.send_snapshot(chat_id)
@@ -629,14 +630,24 @@ class LavkaTelegramBot:
             stars = int((order or {}).get("stars") or 0)
         except (TypeError, ValueError):
             stars = 0
+        total = (order or {}).get("total_eur")
+        money = ("%.2f €" % float(total)) if total not in (None, "") else ""
+        pay_url = ""
+        try:
+            pay_url = open(os.path.join(_data_dir(), "pay_url.txt"), encoding="utf-8").read().strip()
+        except OSError:
+            pay_url = ""
+        if not pay_url.startswith("https://"):
+            pay_url = ""
         if stars >= 1:
             text = (
-                "Печать готова. Перед отправкой оплатите её звёздами Telegram. "
-                "Счёт только на этот заказ, сумма записана в нём. Оплачивая, вы подтверждаете его. "
-                "Условия: /terms. Вопрос по оплате: /paysupport."
+                "Печать готова. Перед отправкой можно оплатить звёздами Telegram: "
+                "счёт только на этот заказ. Условия: /terms. Вопрос: /paysupport."
             )
         else:
-            text = "Печать готова. Курс звезды не задан, счёт не отправляю."
+            text = "Печать готова."
+        if pay_url and money:
+            text += "\nПеревод %s: %s" % (money, pay_url)
         plain = customer_plain(order)
         if plain:
             text = text + "\n\n" + plain
@@ -780,7 +791,25 @@ class LavkaTelegramBot:
         self.last_event_index = len(events)
         _save_json(_state_path(), {"last_event_index": self.last_event_index})
 
+    def open_mini_app(self):
+        url = read_public_url().split("#", 1)[0]
+        if not url.startswith("https://"):
+            return
+        try:
+            self.api(
+                "setChatMenuButton",
+                {
+                    "menu_button": json.dumps(
+                        {"type": "web_app", "text": "Лавка", "web_app": {"url": url}},
+                        ensure_ascii=False,
+                    )
+                },
+            )
+        except Exception as exc:
+            print("menu:", self._safe(exc), flush=True)
+
     def run(self):
+        self.open_mini_app()
         while True:
             try:
                 result = self.api(

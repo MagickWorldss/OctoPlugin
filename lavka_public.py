@@ -15,17 +15,71 @@ from octoprint_lavka.queue import (
     add_order,
     duplicate_order_from_printing,
     materials_for_public,
+    place_message,
+    queue_board,
     quote_preview,
     quote_printing,
     read_bot_username,
     read_display_name,
     read_public_status,
 )
+from octoprint_lavka.showcase import media_file, order_item, public_items
 
 STREAM_UPSTREAM = "http://127.0.0.1:5000/webcam/?action=stream"
 SNAPSHOT_UPSTREAM = "http://127.0.0.1:5000/webcam/?action=snapshot"
 HOST = "127.0.0.1"
 PORT = 8788
+
+
+def _accepted(order):
+    text, _board = place_message((order or {}).get("id"))
+    return text + " Откройте бота и нажмите Start, иначе сообщение о готовности не дойдёт."
+
+
+def _short_wait(board):
+    hours = float(board.get("hours") or 0)
+    if hours <= 0:
+        return "ждём объём"
+    if hours < 1:
+        return "%d мин" % max(1, int(round(hours * 60)))
+    return "%.1f ч" % hours
+
+
+def _gallery_html():
+    cards = []
+    for item in public_items():
+        title = html.escape(item["title"])
+        price = "%.2f €" % float(item["price_eur"])
+        note = html.escape(item.get("note") or "")
+        cards.append(
+            """<article class="card">
+  <img alt="{title}" src="/media/{id}.jpg">
+  <strong>{title}</strong>
+  <p>{price}</p>
+  <p class="muted">{note}</p>
+  <form method="post" action="/showcase-order">
+    <input type="hidden" name="item" value="{id}">
+    <label>Катушка</label>{plastic}
+    <label>Цвет</label>{color}
+    <label>Доставка</label>{shipping}
+    <label>Адрес или постамат</label>
+    <input name="address" maxlength="200" placeholder="для самовывоза можно пусто">
+    <label>Telegram</label>
+    <input name="telegram" maxlength="64" placeholder="@name" required>
+    <button type="submit">Хочу такой же</button>
+  </form>
+</article>""".format(
+                title=title,
+                id=html.escape(item["id"]),
+                price=html.escape(price),
+                note=note,
+                plastic=_spool_select("s-" + item["id"] + "-plastic", "plastic"),
+                color=_select_options(materials_for_public()["colors"], "color", "s-" + item["id"] + "-color"),
+                shipping=_shipping_select("s-" + item["id"] + "-ship", "shipping"),
+            )
+        )
+    body = "\n".join(cards) or "<p>Пока пусто. Готовые вещи появятся здесь.</p>"
+    return '<section class="gallery" id="printed"><h2>Уже напечатано</h2><div class="cards">%s</div></section>' % body
 
 
 def _bot_block():
@@ -147,8 +201,12 @@ def page(message="", show_want_same=False, quote=None):
     plastics = _spool_select("plastic")
     colors = _select_options(mats["colors"], "color")
     shipping = _shipping_select()
+    board = queue_board()
+    queue_count = str(int(board.get("count") or 0))
+    queue_wait = html.escape(_short_wait(board))
     quote_block = _quote_html(quote, "quote")
     w_quote = _quote_html(None, "w-quote")
+    gallery = _gallery_html()
     w_plastics = _spool_select("w-plastic")
     w_colors = _select_options(mats["colors"], "color", "w-color")
     w_shipping = _shipping_select("w-shipping", "shipping")
@@ -158,46 +216,67 @@ def page(message="", show_want_same=False, quote=None):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name}</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700&family=Sora:wght@400;600&display=swap">
 <style>
-  body {{ margin: 0; background: #1c1713; color: #f6f0e6;
-         font-family: Georgia, Palatino, serif; }}
+  :root {{ color-scheme: dark; }}
+  body {{ margin: 0; background: #070b12; color: #d7fff8;
+         font-family: Sora, "Segoe UI", sans-serif;
+         background-image: linear-gradient(180deg, rgba(255,43,214,0.08), transparent 28%),
+           linear-gradient(90deg, rgba(61,255,232,0.05) 1px, transparent 1px),
+           linear-gradient(rgba(61,255,232,0.05) 1px, transparent 1px);
+         background-size: auto, 28px 28px, 28px 28px; }}
   header, form, section {{ padding: 16px 18px; }}
-  h1 {{ margin: 0; font-weight: normal; }}
-  h2 {{ font-weight: normal; font-size: 1.15rem; margin: 0 0 10px; }}
-  p {{ margin: 4px 0 0; color: #d9cbb8; }}
-  .muted {{ color: #a89884; font-size: 0.92rem; }}
-  .stage {{ position: relative; background: #120e0b; }}
+  h1, h2 {{ font-family: Orbitron, Sora, sans-serif; font-weight: 500; letter-spacing: 0.04em; }}
+  h1 {{ margin: 0; color: #3dffe8; text-shadow: 0 0 18px rgba(61,255,232,0.45); }}
+  h2 {{ font-size: 1.05rem; margin: 0 0 10px; color: #ff7ae6; }}
+  p {{ margin: 4px 0 0; color: #b7c9d6; }}
+  .muted {{ color: #7f93a8; font-size: 0.92rem; }}
+  .kicker {{ color: #ff2bd6; font-family: Orbitron, sans-serif; font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase; }}
+  .stage {{ position: relative; background: #05070d; border-bottom: 1px solid #1d3b48; }}
   .stage img {{ display: block; width: 100%; height: auto; min-height: 120px; }}
   .overlay {{
     position: absolute; left: 12px; bottom: 12px; right: 12px;
-    background: rgba(28, 23, 19, 0.78); padding: 10px 12px; border-radius: 10px;
-    display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 0.95rem;
+    background: rgba(5, 10, 18, 0.82); padding: 10px 12px; border: 1px solid #3dffe8;
+    box-shadow: 0 0 16px rgba(61,255,232,0.25);
+    display: flex; flex-wrap: wrap; gap: 8px 16px; font-family: Orbitron, sans-serif; font-size: 0.85rem;
   }}
-  .overlay strong {{ color: #f0d7bc; }}
-  form, .bot-cta {{ border-top: 1px solid #3a312a; }}
-  label {{ display: block; margin: 12px 0 4px; }}
-  input, textarea, select {{ width: 100%; max-width: 420px; box-sizing: border-box;
-                    padding: 8px; border: 0; border-radius: 8px;
-                    background: #f4efe6; color: #241c16; font: inherit; }}
-  button {{ margin-top: 14px; margin-right: 8px; border: 0; border-radius: 999px; padding: 8px 16px;
-           background: #c47b3a; color: #1c1713; font: inherit; cursor: pointer; }}
-  button.secondary {{ background: #5a4d42; color: #f6f0e6; }}
-  .notice {{ color: #f0d7bc; }}
-  .quote {{ margin: 12px 0; padding: 12px; background: #2a231c; border-radius: 12px; }}
-  .quote h2 {{ font-size: 1.05rem; margin: 0 0 8px; }}
-  .quote .total {{ color: #f0d7bc; }}
-  .bot-link {{ color: #f0d7bc; }}
-  .actions {{ margin-top: 10px; }}
-  dialog {{ border: 0; border-radius: 12px; padding: 18px; max-width: 420px;
-           background: #f4efe6; color: #241c16; }}
-  dialog::backdrop {{ background: rgba(0,0,0,0.55); }}
+  .overlay strong {{ color: #3dffe8; }}
+  .board {{ display: flex; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #1d3b48; }}
+  .board article {{ flex: 1; min-width: 180px; border: 1px solid #24515c; padding: 12px 14px; background: rgba(8,16,28,0.85); }}
+  .board strong {{ display: block; color: #3dffe8; font-family: Orbitron, sans-serif; font-size: 1.4rem; }}
+  form, .bot-cta, .gallery {{ border-top: 1px solid #1d3b48; }}
+  label {{ display: block; margin: 12px 0 4px; color: #9ad7ff; }}
+  input, textarea, select {{ width: 100%; max-width: 460px; box-sizing: border-box;
+                    padding: 8px; border: 1px solid #24515c; border-radius: 0;
+                    background: #0c121c; color: #e8fff9; font: inherit; }}
+  button {{ margin-top: 14px; margin-right: 8px; border: 1px solid #3dffe8; border-radius: 0; padding: 8px 16px;
+           background: #3dffe8; color: #071018; font-family: Orbitron, sans-serif; letter-spacing: 0.04em; cursor: pointer; }}
+  button.secondary {{ background: transparent; color: #ff7ae6; border-color: #ff2bd6; }}
+  .notice {{ color: #3dffe8; }}
+  .quote {{ margin: 12px 0; padding: 12px; border: 1px solid #ff2bd6; background: rgba(255,43,214,0.06); max-width: 460px; }}
+  .quote h2 {{ font-size: 0.95rem; }}
+  .quote .total {{ color: #3dffe8; }}
+  a, .bot-link {{ color: #3dffe8; }}
+  .actions {{ padding: 0 18px 8px; }}
+  .cards {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }}
+  .card {{ border: 1px solid #24515c; background: #0b1018; padding: 10px; }}
+  .card img {{ width: 100%; height: 180px; object-fit: cover; background: #05070d; display: block; }}
+  .card strong {{ color: #3dffe8; font-family: Orbitron, sans-serif; }}
+  dialog {{ border: 1px solid #3dffe8; padding: 18px; max-width: 440px; background: #0c121c; color: #d7fff8; }}
+  dialog::backdrop {{ background: rgba(0,0,0,0.72); }}
 </style>
 </head>
 <body>
 <header>
+  <p class="kicker">Smokier grid</p>
   <h1>{name}</h1>
-  <p>Живой поток со стола принтера. Управления отсюда нет — только заказ и статус.</p>
+  <p>Стол в прямом эфире. Заказ, очередь и витрина. Кнопок принтера здесь нет.</p>
 </header>
+<section class="board" id="queue-board">
+  <article><span>В очереди</span><strong id="q-count">{queue_count}</strong></article>
+  <article><span>До конца очереди</span><strong id="q-wait">{queue_wait}</strong></article>
+</section>
 <div class="stage">
   <img id="stream" alt="Стол принтера" src="/webcam/stream">
   <div class="overlay" id="status-overlay">
@@ -207,6 +286,7 @@ def page(message="", show_want_same=False, quote=None):
 </div>
 <div class="actions">{want_btn}</div>
 {_bot_block()}
+{gallery}
 <form method="post" action="/order" enctype="multipart/form-data">
   <h2>Оставить модель</h2>
   {notice}
@@ -251,6 +331,21 @@ def page(message="", show_want_same=False, quote=None):
 </dialog>
 <script>
   (function () {{
+    var tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {{
+      tg.ready();
+      tg.expand();
+      try {{
+        tg.setHeaderColor("#070b12");
+        tg.setBackgroundColor("#070b12");
+      }} catch (e) {{}}
+      var user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+      if (user && user.username) {{
+        document.querySelectorAll("input[name=telegram]").forEach(function (node) {{
+          if (!node.value) node.value = "@" + user.username;
+        }});
+      }}
+    }}
     var open = document.getElementById("want-open");
     var dlg = document.getElementById("want-dialog");
     var close = document.getElementById("want-close");
@@ -264,6 +359,10 @@ def page(message="", show_want_same=False, quote=None):
       fetch("/api/status").then(function (r) {{ return r.json(); }}).then(function (s) {{
         document.getElementById("st-state").textContent = s.state_label || "—";
         document.getElementById("st-progress").textContent = (s.progress || 0) + "%";
+        var count = document.getElementById("q-count");
+        var wait = document.getElementById("q-wait");
+        if (count && s.queue_count != null) count.textContent = s.queue_count;
+        if (wait && s.queue_wait) wait.textContent = s.queue_wait;
         var btn = document.getElementById("want-open");
         if (btn) {{
           btn.style.display = (s.printing || s.can_copy) ? "inline-block" : "none";
@@ -402,7 +501,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             status = dict(read_public_status())
             status.pop("filename", None)
+            board = queue_board()
+            status["queue_count"] = board.get("count") or 0
+            status["queue_wait"] = _short_wait(board)
             self._json(status)
+            return
+        if path.startswith("/media/") and path.endswith(".jpg"):
+            item_id = path[len("/media/") : -len(".jpg")]
+            file_path = media_file(item_id)
+            if not file_path:
+                self.send_error(404)
+                return
+            with open(file_path, "rb") as handle:
+                data = handle.read()
+            ctype = "image/png" if file_path.endswith(".png") else "image/jpeg"
+            if file_path.endswith(".webp"):
+                ctype = "image/webp"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
             return
         if path == "/api/materials":
             self._json(materials_for_public())
@@ -479,6 +599,23 @@ class Handler(BaseHTTPRequestHandler):
             body["ok"] = bool(quote)
             self._json(body)
             return
+        if path == "/showcase-order":
+            fields = _parse_urlencoded(self)
+            try:
+                order = order_item(
+                    fields.get("item", ""),
+                    fields.get("telegram", ""),
+                    fields.get("note", ""),
+                    fields.get("plastic", ""),
+                    fields.get("color", ""),
+                    fields.get("shipping", "pickup"),
+                    fields.get("address", ""),
+                )
+            except ValueError as exc:
+                self._html(page(str(exc)), 400)
+                return
+            self._html(page(_accepted(order), quote=customer_quote(order)))
+            return
         if path == "/want-same":
             fields = _parse_urlencoded(self)
             try:
@@ -496,12 +633,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self._html(page("Не удалось сохранить копию", show_want_same=True), 500)
                 return
-            self._html(
-                page(
-                    "Копия модели в очереди. Не забудьте /start у бота в Telegram — иначе ответ не придёт.",
-                    quote=customer_quote(order),
-                )
-            )
+            self._html(page(_accepted(order), quote=customer_quote(order)))
             return
         if path != "/order":
             self.send_error(404)
@@ -528,12 +660,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self._html(page("Не удалось сохранить файл"), 500)
             return
-        self._html(
-            page(
-                "Заказ в очереди. Откройте бота в Telegram, нажмите Start и ждите ответ — без Start бот не сможет написать.",
-                quote=customer_quote(order),
-            )
-        )
+        self._html(page(_accepted(order), quote=customer_quote(order)))
 
     def log_message(self, fmt, *args):
         return

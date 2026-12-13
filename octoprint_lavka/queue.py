@@ -519,12 +519,16 @@ def add_order(
     source_order_id="",
     address="",
     chat_id="",
+    allow_empty=False,
 ):
     ext = os.path.splitext(original_name or "")[1].lower()
-    if ext not in ALLOWED:
+    if payload:
+        if ext not in ALLOWED:
+            raise ValueError("Нужен файл STL или 3MF")
+        if len(payload) > MAX_BYTES:
+            raise ValueError("Файл больше 50 МБ")
+    elif not allow_empty:
         raise ValueError("Нужен файл STL или 3MF")
-    if len(payload) > MAX_BYTES:
-        raise ValueError("Файл больше 50 МБ")
     contact = _normalize_telegram(telegram)
     if not contact or len(contact) > 64:
         raise ValueError("Напишите Telegram, куда ответить")
@@ -533,12 +537,15 @@ def add_order(
     place = _place(ship, address)
     pricing = _pricing_for(original_name, payload, plastic, ship)
     linked = str(chat_id).strip() if str(chat_id).strip().isdigit() else ""
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(original_name))[:80]
-    stored = uuid.uuid4().hex[:10] + "_" + safe
-    path = os.path.join(data_dir(), "uploads", stored)
-    with open(path, "wb") as handle:
-        handle.write(payload)
-    os.chmod(path, 0o644)
+    stored = ""
+    path = ""
+    if payload:
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(original_name))[:80]
+        stored = uuid.uuid4().hex[:10] + "_" + safe
+        path = os.path.join(data_dir(), "uploads", stored)
+        with open(path, "wb") as handle:
+            handle.write(payload)
+        os.chmod(path, 0o644)
     order = {
         "id": uuid.uuid4().hex[:8],
         "original_name": os.path.basename(original_name)[:120],
@@ -567,10 +574,11 @@ def add_order(
     try:
         return _with_queue(mutate)
     except Exception:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
         raise
 
 
@@ -880,6 +888,118 @@ def mark_order_paid(order_id, charge_id, stars_amount):
             order["telegram_payment_charge_id"] = charge
             order["stars_amount"] = stars
             return {"order": dict(order), "fresh": True, "extra": False}
+        return None
+
+    return _with_queue(mutate)
+
+
+def queue_board(order_id=None, username="", chat_id=""):
+    """Счётчик очереди и место человека. Чужие имена сюда не входят."""
+    grams_per_hour = 12.0
+    try:
+        raw = tariff_state()["rates"]
+        grams_per_hour = float(raw.get("grams_per_hour") or 12) or 12.0
+    except (TypeError, ValueError, KeyError):
+        grams_per_hour = 12.0
+    progress = 0.0
+    try:
+        progress = float(read_public_status().get("progress") or 0)
+    except (TypeError, ValueError):
+        progress = 0.0
+    open_orders = [item for item in list_orders() if item.get("status") in ("new", "printing")]
+    open_orders.sort(key=lambda item: (0 if item.get("status") == "printing" else 1, item.get("created") or ""))
+    hours = 0.0
+    unknown = 0
+    for item in open_orders:
+        piece = _order_hours(item, grams_per_hour)
+        if piece is None:
+            unknown += 1
+            piece = 0.0
+        if item.get("status") == "printing":
+            piece *= max(0.0, 1.0 - min(progress, 100.0) / 100.0)
+        hours += piece
+    position = None
+    wanted = str(order_id or "")
+    uname = str(username or "").strip().lstrip("@").lower()
+    linked = str(chat_id or "").strip()
+    for index, item in enumerate(open_orders, 1):
+        if wanted and item.get("id") == wanted:
+            position = index
+            break
+        contact = str(item.get("telegram") or "").strip().lstrip("@").lower()
+        same_chat = linked and linked == str(item.get("chat_id") or "")
+        same_name = uname and contact == uname
+        if position is None and (same_chat or same_name):
+            position = index
+    return {
+        "count": len(open_orders),
+        "hours": round(hours, 1),
+        "unknown": unknown,
+        "position": position,
+    }
+
+
+def _order_hours(order, grams_per_hour):
+    hours = order.get("hours")
+    try:
+        if hours:
+            return max(0.0, float(hours))
+    except (TypeError, ValueError):
+        pass
+    grams = order.get("grams_exact")
+    if not grams:
+        grams = order.get("grams_estimate")
+    try:
+        if grams and float(grams) > 0 and grams_per_hour > 0:
+            return float(grams) / float(grams_per_hour)
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def format_queue_wait(board):
+    hours = float(board.get("hours") or 0)
+    if hours <= 0:
+        text = "время очереди появится, когда у моделей будет объём или нарезка"
+    elif hours < 1:
+        text = "примерно %d мин до конца очереди" % max(1, int(round(hours * 60)))
+    else:
+        text = "примерно %.1f ч до конца очереди" % hours
+    unknown = int(board.get("unknown") or 0)
+    if unknown:
+        text += ". Без оценки: %d" % unknown
+    return text
+
+
+def place_message(order_id=None, username="", chat_id=""):
+    board = queue_board(order_id, username, chat_id)
+    count = int(board.get("count") or 0)
+    lines = ["В очереди %d." % count, format_queue_wait(board)]
+    if board.get("position"):
+        lines.insert(0, "Ваш номер в очереди: %d." % int(board["position"]))
+    return " ".join(lines), board
+
+
+def pin_showcase_price(order_id, price_eur, title):
+    from octoprint_lavka.pricing import stars_for_total
+
+    price = round(float(price_eur), 2)
+
+    def mutate(orders):
+        for order in orders:
+            if order.get("id") != order_id:
+                continue
+            ship = round(float(order.get("shipping_eur") or 0), 2)
+            total = round(price + ship, 2)
+            rate = float(order.get("euro_per_star") or 0)
+            order["plastic_eur"] = price
+            order["labor_eur"] = 0.0
+            order["total_eur"] = total
+            order["stars"] = stars_for_total(total, rate)
+            order["pricing_mode"] = "showcase"
+            order["pricing_label"] = "цена с витрины"
+            order["showcase_title"] = str(title or "")[:80]
+            return dict(order)
         return None
 
     return _with_queue(mutate)

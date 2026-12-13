@@ -71,6 +71,36 @@ $(function () {
         self.onAfterBinding = function () {
             self.refreshOrders();
             setInterval(self.refreshOrders, 15000);
+            var save = document.getElementById("lavka-showcase-save");
+            if (save) {
+                save.addEventListener("click", function () {
+                    var data = new FormData();
+                    data.append("title", document.getElementById("lavka-showcase-title").value);
+                    data.append("price", document.getElementById("lavka-showcase-price").value);
+                    data.append("note", document.getElementById("lavka-showcase-note").value);
+                    var photo = document.getElementById("lavka-showcase-photo").files[0];
+                    var model = document.getElementById("lavka-showcase-model").files[0];
+                    if (photo) data.append("photo", photo);
+                    if (model) data.append("model", model);
+                    var result = document.getElementById("lavka-showcase-result");
+                    $.ajax({
+                        url: "/plugin/lavka/showcase",
+                        method: "POST",
+                        data: data,
+                        processData: false,
+                        contentType: false,
+                        headers: OctoPrint.getRequestHeaders()
+                    }).done(function (payload) {
+                        result.textContent = payload && payload.title ? ("На витрине: " + payload.title) : "Готово";
+                    }).fail(function (xhr) {
+                        var message = "Не вышло опубликовать";
+                        try {
+                            message = (xhr.responseJSON && xhr.responseJSON.error) || message;
+                        } catch (e) {}
+                        result.textContent = message;
+                    });
+                });
+            }
         };
 
         document.addEventListener("fullscreenchange", function () {

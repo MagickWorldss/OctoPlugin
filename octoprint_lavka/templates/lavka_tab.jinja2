@@ -60,5 +60,15 @@
                 <button type="button" class="lavka-button" data-bind="click: $root.markOrder, visible: status === 'new'">Это печатается</button>
             </div>
         </div>
+        <h3 class="lavka-queue-title">Уже напечатано</h3>
+        <form id="lavka-showcase-form">
+            <input id="lavka-showcase-title" type="text" class="input-block-level" placeholder="Название" maxlength="80">
+            <input id="lavka-showcase-price" type="number" min="0" step="0.01" placeholder="Цена, €">
+            <input id="lavka-showcase-note" type="text" class="input-block-level" placeholder="Коротко" maxlength="280">
+            <label>Фото<input id="lavka-showcase-photo" type="file" accept="image/*"></label>
+            <label>STL или 3MF, если файл ещё есть<input id="lavka-showcase-model" type="file" accept=".stl,.3mf"></label>
+            <button type="button" class="lavka-button" id="lavka-showcase-save">Опубликовать</button>
+            <p id="lavka-showcase-result" class="lavka-order-meta"></p>
+        </form>
     </aside>
 </div>

@@ -81,8 +81,14 @@
         <label class="control-label" for="lavka-euro-star">Евро за звезду</label>
         <div class="controls">
             <input type="number" id="lavka-euro-star" min="0" step="0.001" data-bind="value: settings.plugins.lavka.euro_per_star">
-            <span class="help-block">Звёзды заказа — округление вверх от итого в евро, делённого на это число. Пока здесь 0, бот счёт не отправит. В счёте валюта XTR: 1 звезда — одна единица Telegram, не цент. Сумма пишется в заказ. Числа выше можно менять: они попадут в следующий заказ. Тот, что уже печатается, останется со своей ценой.</span>
-            <span class="help-block">Карты: нужен provider token из BotFather → Payments → Stripe. Этого токена ещё нет, отдельной формы карты нет. Для звёзд токен провайдера не нужен, в счёте он пустой.</span>
+            <span class="help-block">Сейчас это курс покупки в Telegram: 100 звёзд = 2,29 €, то есть 0,0229 € за звезду. Официального API с живым курсом нет, цена пакета зависит от магазина: в приложении Telegram она ниже, чем в App Store. Смена числа попадает в следующий заказ. Выплата звёзд идёт через Fragment в TON, не на карту и не в Revolut, и Telegram оставляет себе долю.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-pay-url">Ссылка на оплату</label>
+        <div class="controls">
+            <input type="url" id="lavka-pay-url" class="input-block-level" data-bind="value: settings.plugins.lavka.pay_url" placeholder="https://revolut.me/...">
+            <span class="help-block">Сюда можно вставить ссылку Revolut или другую https-ссылку. После готовой печати бот отправит её вместе с суммой в евро. Деньги приходят на тот счёт, который открывает ссылка. В BotFather список провайдеров пуст, пока вы сами не подключите одного из них: Stripe там появится только после подключения, не как готовая кнопка.</span>
         </div>
     </div>
     <div class="control-group">

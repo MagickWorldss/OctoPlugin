@@ -3,7 +3,10 @@ import os
 import octoprint.plugin
 from octoprint.events import Events
 
+import flask
+
 from octoprint_lavka.pricing import (
+    DEFAULT_EURO_PER_STAR,
     DEFAULT_SHIPPING_TEXT,
     DEFAULT_SPOOLS_TEXT,
     gcode_grams_hours_from_path,
@@ -24,9 +27,11 @@ from octoprint_lavka.queue import (
     parse_stars_price,
     write_materials,
     write_owner_user_id,
+    data_dir,
     write_public_status,
     write_stars_price,
 )
+from octoprint_lavka.showcase import add_item
 
 _STATE_LABELS = {
     "Operational": "Готов",
@@ -68,6 +73,7 @@ class LavkaPlugin(
     octoprint.plugin.SimpleApiPlugin,
     octoprint.plugin.EventHandlerPlugin,
     octoprint.plugin.ProgressPlugin,
+    octoprint.plugin.BlueprintPlugin,
 ):
     def get_settings_defaults(self):
         return dict(
@@ -82,7 +88,8 @@ class LavkaPlugin(
             labor_per_gram=0.0,
             labor_per_hour=0.0,
             minimum_eur=0.0,
-            euro_per_star=0.0,
+            euro_per_star=DEFAULT_EURO_PER_STAR,
+            pay_url="",
             telegram_bot_token="",
             owner_user_id=_read_owner_default(),
             stars_price=0,
@@ -124,6 +131,13 @@ class LavkaPlugin(
         if owner:
             write_owner_user_id(owner)
         write_stars_price(parse_stars_price(self._settings.get(["stars_price"])))
+        pay_url = str(self._settings.get(["pay_url"]) or "").strip()
+        if pay_url and not pay_url.startswith("https://"):
+            pay_url = ""
+        pay_path = os.path.join(data_dir(), "pay_url.txt")
+        with open(pay_path, "w", encoding="utf-8") as handle:
+            handle.write(pay_url)
+        os.chmod(pay_path, 0o644)
         token = (self._settings.get(["telegram_bot_token"]) or "").strip()
         if token:
             path = _telegram_env_path()
@@ -170,12 +184,49 @@ class LavkaPlugin(
             self._logger.exception("public_status")
 
     def on_after_startup(self):
+        try:
+            if float(self._settings.get(["euro_per_star"]) or 0) <= 0:
+                self._settings.set(["euro_per_star"], DEFAULT_EURO_PER_STAR)
+                self._settings.save()
+        except (TypeError, ValueError):
+            self._settings.set(["euro_per_star"], DEFAULT_EURO_PER_STAR)
+            self._settings.save()
         self._sync_files()
         self._refresh_public_status()
-        self._logger.info("Лавка 0.5.0, название: %s", self._display_name())
+        self._logger.info("Лавка 0.6.0, название: %s", self._display_name())
 
     def on_print_progress(self, storage, path, progress):
         self._refresh_public_status()
+
+    def is_blueprint_csrf_protected(self):
+        return True
+
+    @octoprint.plugin.BlueprintPlugin.route("/showcase", methods=["POST"])
+    def upload_showcase(self):
+        from octoprint.server.util.flask import restricted_access
+
+        @restricted_access
+        def _gate():
+            return None
+
+        gate = _gate()
+        if gate is not None:
+            return gate
+        photo = flask.request.files.get("photo")
+        model = flask.request.files.get("model")
+        try:
+            item = add_item(
+                flask.request.form.get("title", ""),
+                flask.request.form.get("price", ""),
+                flask.request.form.get("note", ""),
+                photo.read() if photo else b"",
+                photo.filename if photo else "",
+                model.read() if model and model.filename else b"",
+                model.filename if model else "",
+            )
+        except ValueError as exc:
+            return flask.jsonify(ok=False, error=str(exc)), 400
+        return flask.jsonify(ok=True, id=item.get("id"), title=item.get("title"))
 
     def is_api_protected(self):
         return True
