@@ -29,32 +29,74 @@
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-plastics">Пластики</label>
+        <label class="control-label" for="lavka-plastics">Катушки</label>
         <div class="controls">
-            <textarea id="lavka-plastics" class="input-block-level" rows="4" data-bind="value: settings.plugins.lavka.plastics_text"></textarea>
-            <span class="help-block">Одна строка — один вариант. Строка с «- » или «#» — нет в наличии. Можно дописывать свои: прозрачный кристалл, хамелеон.</span>
+            <textarea id="lavka-plastics" class="input-block-level" rows="8" data-bind="value: settings.plugins.lavka.plastics_text"></textarea>
+            <span class="help-block">Строка катушки: <code>PLA — белый | 0.05 | 1.24</code> — название, евро за грамм, плотность. «- » или «#» в начале — нет в наличии. Если цену или плотность не написать, возьмутся евро за грамм из поля ниже и плотность PLA 1.24 или PETG 1.27.</span>
         </div>
     </div>
     <div class="control-group">
         <label class="control-label" for="lavka-colors">Цвета</label>
         <div class="controls">
             <textarea id="lavka-colors" class="input-block-level" rows="5" data-bind="value: settings.plugins.lavka.colors_text"></textarea>
-            <span class="help-block">Свои названия цветов пишите отдельными строками. Минус в начале прячет цвет с витрины.</span>
+            <span class="help-block">Свои названия цветов пишите отдельными строками. Минус в начале прячет цвет с витрины. На цену цвет не влияет: евро за грамм берутся у катушки.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-euro-gram">Евро за грамм</label>
+        <div class="controls">
+            <input type="number" id="lavka-euro-gram" min="0" step="0.001" data-bind="value: settings.plugins.lavka.euro_per_gram">
+            <span class="help-block">Для строк катушки, где цена не указана.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-fill">Заполнение</label>
+        <div class="controls">
+            <input type="number" id="lavka-fill" min="0" max="1" step="0.01" data-bind="value: settings.plugins.lavka.fill_factor">
+            <span class="help-block">Доля сплошного объёма, пока есть только STL. 0.20 — это 20%. Поддержки в оценку не входят. Если написать 20, пойму как 20%.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-labor-gram">Работа за грамм</label>
+        <div class="controls">
+            <input type="number" id="lavka-labor-gram" min="0" step="0.01" data-bind="value: settings.plugins.lavka.labor_per_gram">
+            <span class="help-block">Евро за грамм оценки, пока нет нарезки.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-labor-hour">Работа за час</label>
+        <div class="controls">
+            <input type="number" id="lavka-labor-hour" min="0" step="0.01" data-bind="value: settings.plugins.lavka.labor_per_hour">
+            <span class="help-block">Евро за час, когда у нарезки уже есть граммы и время.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-minimum">Минимум, евро</label>
+        <div class="controls">
+            <input type="number" id="lavka-minimum" min="0" step="0.01" data-bind="value: settings.plugins.lavka.minimum_eur">
+            <span class="help-block">Если пластик и работа меньше этой суммы, в итог берётся она, и сверху доставка. 0 — без минимума.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-euro-star">Евро за звезду</label>
+        <div class="controls">
+            <input type="number" id="lavka-euro-star" min="0" step="0.001" data-bind="value: settings.plugins.lavka.euro_per_star">
+            <span class="help-block">Звёзды заказа — округление вверх от итого в евро, делённого на это число. Пока здесь 0, бот счёт не отправит. В счёте валюта XTR: 1 звезда — одна единица Telegram, не цент. Сумма пишется в заказ. Числа выше можно менять: они попадут в следующий заказ. Тот, что уже печатается, останется со своей ценой.</span>
+            <span class="help-block">Карты: нужен provider token из BotFather → Payments → Stripe. Этого токена ещё нет, отдельной формы карты нет. Для звёзд токен провайдера не нужен, в счёте он пустой.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="lavka-shipping-tariffs">Тарифы доставки</label>
+        <div class="controls">
+            <textarea id="lavka-shipping-tariffs" class="input-block-level" rows="10" data-bind="value: settings.plugins.lavka.shipping_tariffs"></textarea>
+            <span class="help-block">Один тариф в строке: <code>код | евро | название | подсказка</code>. Эти числа можно менять: они встанут в следующий заказ. Уже принятый заказ, в том числе тот, что печатается, хранит свою сумму.</span>
         </div>
     </div>
     <div class="control-group">
         <label class="control-label" for="lavka-shipping-note">Доставка, примечание</label>
         <div class="controls">
             <textarea id="lavka-shipping-note" class="input-block-level" rows="2" data-bind="value: settings.plugins.lavka.shipping_note"></textarea>
-            <span class="help-block">Тарифы LP Express на витрине фиксированные; здесь — пояснение для посетителей.</span>
-        </div>
-    </div>
-    <div class="control-group">
-        <label class="control-label" for="lavka-stars">Звёзды за заказ</label>
-        <div class="controls">
-            <input type="number" id="lavka-stars" min="0" step="1" data-bind="value: settings.plugins.lavka.stars_price">
-            <span class="help-block">Сколько звёзд Telegram (валюта XTR) просить после готовой печати и до отправки. 1 звезда — одна единица по курсу Telegram, не центы и не евро. Поставьте реальное число сами: пока значение меньше 1, бот счёт не отправит. Одно число на все готовые заказы; доставку с сайта в звёзды бот не пересчитывает — включите её в эту сумму, если она входит в счёт. Число пишется в lavka-data/stars_price.txt, его читает бот.</span>
-            <span class="help-block">Карты: нужен provider token из BotFather → Payments → Stripe. Этого токена ещё нет, отдельной формы карты нет. Для звёзд токен провайдера не нужен, в счёте он пустой.</span>
+            <span class="help-block">Короткий текст под списком тарифов на витрине.</span>
         </div>
     </div>
 </form>

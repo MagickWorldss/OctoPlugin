@@ -10,10 +10,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from octoprint_lavka.pricing import customer_quote
 from octoprint_lavka.queue import (
     add_order,
     duplicate_order_from_printing,
     materials_for_public,
+    quote_preview,
+    quote_printing,
     read_bot_username,
     read_display_name,
     read_public_status,
@@ -65,7 +68,10 @@ def _shipping_select(field_id="shipping", name="shipping"):
     for row in mats["shipping"]:
         label = row["label"]
         price = row["price_eur"]
-        price_s = "бесплатно" if price <= 0 else f"~{price:.2f} €"
+        price_s = "бесплатно" if price <= 0 else f"{price:.2f} €"
+        hint = row.get("hint") or ""
+        if hint:
+            price_s = price_s + " — " + hint
         opts.append(
             '<option value="{id}">{label} — {price}</option>'.format(
                 id=html.escape(row["id"]),
@@ -78,7 +84,52 @@ def _shipping_select(field_id="shipping", name="shipping"):
     )
 
 
-def page(message="", show_want_same=False):
+def _spool_select(field_id, name="plastic"):
+    mats = materials_for_public()
+    opts = ['<option value="">—</option>']
+    spools = mats.get("spools") or []
+    if not spools:
+        for item in mats.get("plastics") or []:
+            opts.append('<option value="{v}">{v}</option>'.format(v=html.escape(item)))
+    for spool in spools:
+        raw = spool.get("euro_per_gram") or 0
+        price = ("%.4f" % float(raw)).rstrip("0").rstrip(".")
+        label = "%s — %s €/г" % (spool["name"], price)
+        opts.append(
+            '<option value="{v}">{label}</option>'.format(
+                v=html.escape(spool["name"]),
+                label=html.escape(label),
+            )
+        )
+    return '<select id="{id}" name="{name}" required>{body}</select>'.format(
+        id=field_id, name=name, body="".join(opts)
+    )
+
+
+def _quote_html(quote, element_id):
+    if not quote:
+        return '<div id="%s" class="quote" hidden></div>' % element_id
+    parts = ['<div id="%s" class="quote">' % element_id, "<h2>%s</h2>" % html.escape(quote.get("label") or "оценка")]
+    for line in quote.get("lines") or []:
+        parts.append(
+            "<p><strong>%s.</strong> %s</p>"
+            % (html.escape(line.get("name") or ""), html.escape(line.get("detail") or ""))
+        )
+    if quote.get("total_eur") is None:
+        parts.append("<p class='total'>Итого: нет, объём не посчитан</p>")
+    else:
+        parts.append("<p class='total'>Итого: %.2f €</p>" % float(quote["total_eur"]))
+    if quote.get("stars"):
+        parts.append("<p>Звёзды: %s</p>" % int(quote["stars"]))
+    else:
+        parts.append("<p>Звёзды: курс не задан или сумма нулевая</p>")
+    if quote.get("words"):
+        parts.append("<p class='muted'>%s</p>" % html.escape(quote["words"]))
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def page(message="", show_want_same=False, quote=None):
     name = html.escape(read_display_name())
     notice = f"<p class='notice'>{html.escape(message)}</p>" if message else ""
     mats = materials_for_public()
@@ -93,10 +144,12 @@ def page(message="", show_want_same=False):
     want_btn = ""
     if printing or status.get("can_copy") or show_want_same:
         want_btn = '<button type="button" class="secondary" id="want-open">Хочу себе такое</button>'
-    plastics = _select_options(mats["plastics"], "plastic")
+    plastics = _spool_select("plastic")
     colors = _select_options(mats["colors"], "color")
     shipping = _shipping_select()
-    w_plastics = _select_options(mats["plastics"], "plastic", "w-plastic")
+    quote_block = _quote_html(quote, "quote")
+    w_quote = _quote_html(None, "w-quote")
+    w_plastics = _spool_select("w-plastic")
     w_colors = _select_options(mats["colors"], "color", "w-color")
     w_shipping = _shipping_select("w-shipping", "shipping")
     return f"""<!DOCTYPE html>
@@ -130,6 +183,9 @@ def page(message="", show_want_same=False):
            background: #c47b3a; color: #1c1713; font: inherit; cursor: pointer; }}
   button.secondary {{ background: #5a4d42; color: #f6f0e6; }}
   .notice {{ color: #f0d7bc; }}
+  .quote {{ margin: 12px 0; padding: 12px; background: #2a231c; border-radius: 12px; }}
+  .quote h2 {{ font-size: 1.05rem; margin: 0 0 8px; }}
+  .quote .total {{ color: #f0d7bc; }}
   .bot-link {{ color: #f0d7bc; }}
   .actions {{ margin-top: 10px; }}
   dialog {{ border: 0; border-radius: 12px; padding: 18px; max-width: 420px;
@@ -156,13 +212,14 @@ def page(message="", show_want_same=False):
   {notice}
   <label for="model">Файл STL или 3MF, до 50 МБ</label>
   <input id="model" name="model" type="file" accept=".stl,.3mf" required>
-  <label for="plastic">Пластик</label>
+  <label for="plastic">Катушка</label>
   {plastics}
   <label for="color">Цвет</label>
   {colors}
   <label for="shipping">Доставка</label>
   {shipping}
   {ship_hint}
+  {quote_block}
   <label for="address">Город и постамат или адрес</label>
   <input id="address" name="address" type="text" maxlength="200" placeholder="для самовывоза можно пусто">
   <label for="telegram">Telegram, куда написать</label>
@@ -175,12 +232,13 @@ def page(message="", show_want_same=False):
   <form method="post" action="/want-same">
     <h2>Хочу себе такое</h2>
     <p class="muted">Скопируем модель из того, что сейчас печатается, в очередь под вашим заказом.</p>
-    <label for="w-plastic">Пластик</label>
+    <label for="w-plastic">Катушка</label>
     {w_plastics}
     <label for="w-color">Цвет</label>
     {w_colors}
     <label for="w-shipping">Доставка</label>
     {w_shipping}
+    {w_quote}
     <label for="w-address">Город и постамат или адрес</label>
     <input id="w-address" name="address" type="text" maxlength="200" placeholder="для самовывоза можно пусто">
     <label for="w-telegram">Telegram</label>
@@ -214,6 +272,71 @@ def page(message="", show_want_same=False):
     }}
     setInterval(refreshStatus, 3000);
     refreshStatus();
+    function esc(value) {{
+      return String(value || "").replace(/[&<>"']/g, function (ch) {{
+        return {{"&": "&amp;", "<": "&lt;", ">": "&gt;", "\\"": "&quot;", "'": "&#39;"}}[ch];
+      }});
+    }}
+    function fillQuote(node, data) {{
+      if (!node) return;
+      if (!data || !data.lines) {{
+        node.hidden = true;
+        node.innerHTML = "";
+        return;
+      }}
+      node.hidden = false;
+      var body = "<h2>" + esc(data.label || "оценка") + "</h2>";
+      data.lines.forEach(function (line) {{
+        body += "<p><strong>" + esc(line.name) + ".</strong> " + esc(line.detail) + "</p>";
+      }});
+      if (data.total_eur == null) {{
+        body += "<p class='total'>Итого: нет, объём не посчитан</p>";
+      }} else {{
+        body += "<p class='total'>Итого: " + Number(data.total_eur).toFixed(2) + " €</p>";
+      }}
+      body += data.stars ? ("<p>Звёзды: " + data.stars + "</p>") : "<p>Звёзды: курс не задан или сумма нулевая</p>";
+      if (data.words) body += "<p class='muted'>" + esc(data.words) + "</p>";
+      node.innerHTML = body;
+    }}
+    function requestQuote(form, targetId, same) {{
+      var plastic = form.querySelector("[name=plastic]");
+      var shipping = form.querySelector("[name=shipping]");
+      var node = document.getElementById(targetId);
+      if (!plastic || !plastic.value || !shipping || !shipping.value) return;
+      var done = function (response) {{
+        response.json().then(function (data) {{ fillQuote(node, data.ok ? data : null); }}).catch(function () {{}});
+      }};
+      if (same) {{
+        var body = new URLSearchParams();
+        body.set("plastic", plastic.value);
+        body.set("shipping", shipping.value);
+        fetch("/quote-same", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/x-www-form-urlencoded"}},
+          body: body
+        }}).then(done).catch(function () {{}});
+        return;
+      }}
+      var file = form.querySelector("input[type=file]");
+      if (!file || !file.files || !file.files[0]) return;
+      var data = new FormData();
+      data.append("model", file.files[0]);
+      data.append("plastic", plastic.value);
+      data.append("shipping", shipping.value);
+      fetch("/quote", {{method: "POST", body: data}}).then(done).catch(function () {{}});
+    }}
+    function watchQuote(form, targetId, same) {{
+      if (!form) return;
+      var timer = null;
+      var kick = function () {{
+        clearTimeout(timer);
+        timer = setTimeout(function () {{ requestQuote(form, targetId, same); }}, 350);
+      }};
+      form.addEventListener("change", kick);
+      form.addEventListener("input", kick);
+    }}
+    watchQuote(document.querySelector("form[action='/order']"), "quote", false);
+    watchQuote(document.querySelector("form[action='/want-same']"), "w-quote", true);
   }})();
 </script>
 </body>
@@ -237,7 +360,11 @@ def _parse_multipart(handler):
             filename = part.get_filename()
             payload = part.get_payload(decode=True) or b""
         else:
-            fields[name] = part.get_content()
+            raw_value = part.get_payload(decode=True) or b""
+            charset = (part.get_content_charset() or "").lower()
+            if charset in ("", "us-ascii", "ascii"):
+                charset = "utf-8"
+            fields[name] = raw_value.decode(charset, errors="replace")
     return filename, fields, payload
 
 
@@ -321,10 +448,41 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        if path == "/quote":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 52 * 1024 * 1024:
+                self._json({"ok": False, "error": "Файл больше 50 МБ"}, 413)
+                return
+            filename, fields, payload = _parse_multipart(self)
+            try:
+                quote = quote_preview(
+                    filename,
+                    payload,
+                    fields.get("plastic", ""),
+                    fields.get("shipping", "pickup"),
+                )
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+                return
+            body = dict(quote or {})
+            body["ok"] = bool(quote)
+            self._json(body)
+            return
+        if path == "/quote-same":
+            fields = _parse_urlencoded(self)
+            try:
+                quote = quote_printing(fields.get("plastic", ""), fields.get("shipping", "pickup"))
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+                return
+            body = dict(quote or {})
+            body["ok"] = bool(quote)
+            self._json(body)
+            return
         if path == "/want-same":
             fields = _parse_urlencoded(self)
             try:
-                duplicate_order_from_printing(
+                order = duplicate_order_from_printing(
                     fields.get("telegram", ""),
                     fields.get("note", ""),
                     fields.get("plastic", ""),
@@ -339,7 +497,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._html(page("Не удалось сохранить копию", show_want_same=True), 500)
                 return
             self._html(
-                page("Копия модели в очереди. Не забудьте /start у бота в Telegram — иначе ответ не придёт.")
+                page(
+                    "Копия модели в очереди. Не забудьте /start у бота в Telegram — иначе ответ не придёт.",
+                    quote=customer_quote(order),
+                )
             )
             return
         if path != "/order":
@@ -351,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         filename, fields, payload = _parse_multipart(self)
         try:
-            add_order(
+            order = add_order(
                 filename,
                 fields.get("telegram", ""),
                 fields.get("note", ""),
@@ -369,7 +530,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._html(
             page(
-                "Заказ в очереди. Откройте бота в Telegram, нажмите Start и ждите ответ — без Start бот не сможет написать."
+                "Заказ в очереди. Откройте бота в Telegram, нажмите Start и ждите ответ — без Start бот не сможет написать.",
+                quote=customer_quote(order),
             )
         )
 

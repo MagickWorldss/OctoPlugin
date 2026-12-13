@@ -3,13 +3,21 @@ import os
 import octoprint.plugin
 from octoprint.events import Events
 
+from octoprint_lavka.pricing import (
+    DEFAULT_SHIPPING_TEXT,
+    DEFAULT_SPOOLS_TEXT,
+    gcode_grams_hours_from_path,
+    normalize_rate,
+)
 from octoprint_lavka.queue import (
+    apply_exact_pricing,
     clean_name,
     finish_print,
     for_owner,
     mark_printing,
     find_printing_order,
     match_print,
+    orders_awaiting_exact,
     push_event,
     write_bot_username,
     write_display_name,
@@ -65,9 +73,16 @@ class LavkaPlugin(
         return dict(
             display_name="Лавка",
             bot_username="",
-            plastics_text="PLA\nPETG",
+            plastics_text=DEFAULT_SPOOLS_TEXT,
             colors_text="белый\nчёрный\nсерый\nкрасный\nсиний",
-            shipping_note="Тарифы LP Express приблизительные, точную сумму уточним перед отправкой.",
+            shipping_note="Сумма доставки берётся из тарифа в момент заказа и в этом заказе больше не меняется.",
+            shipping_tariffs=DEFAULT_SHIPPING_TEXT,
+            fill_factor=0.20,
+            euro_per_gram=0.05,
+            labor_per_gram=0.0,
+            labor_per_hour=0.0,
+            minimum_eur=0.0,
+            euro_per_star=0.0,
             telegram_bot_token="",
             owner_user_id=_read_owner_default(),
             stars_price=0,
@@ -95,6 +110,15 @@ class LavkaPlugin(
             self._settings.get(["plastics_text"]),
             self._settings.get(["colors_text"]),
             self._settings.get(["shipping_note"]),
+            shipping_text=self._settings.get(["shipping_tariffs"]),
+            rates={
+                "fill_factor": self._settings.get(["fill_factor"]),
+                "euro_per_gram": self._settings.get(["euro_per_gram"]),
+                "labor_per_gram": self._settings.get(["labor_per_gram"]),
+                "labor_per_hour": self._settings.get(["labor_per_hour"]),
+                "minimum_eur": self._settings.get(["minimum_eur"]),
+                "euro_per_star": self._settings.get(["euro_per_star"]),
+            },
         )
         owner = (self._settings.get(["owner_user_id"]) or _read_owner_default()).strip()
         if owner:
@@ -113,6 +137,16 @@ class LavkaPlugin(
             data["display_name"] = clean_name(data.get("display_name"))
         if "stars_price" in data:
             data["stars_price"] = parse_stars_price(data.get("stars_price"))
+        for key in (
+            "fill_factor",
+            "euro_per_gram",
+            "labor_per_gram",
+            "labor_per_hour",
+            "minimum_eur",
+            "euro_per_star",
+        ):
+            if key in data:
+                data[key] = normalize_rate(key, data.get(key))
         octoprint.plugin.SettingsPlugin.on_settings_save(self, data)
         self._sync_files()
 
@@ -138,7 +172,7 @@ class LavkaPlugin(
     def on_after_startup(self):
         self._sync_files()
         self._refresh_public_status()
-        self._logger.info("Лавка 0.4.0, название: %s", self._display_name())
+        self._logger.info("Лавка 0.5.0, название: %s", self._display_name())
 
     def on_print_progress(self, storage, path, progress):
         self._refresh_public_status()
@@ -176,9 +210,65 @@ class LavkaPlugin(
             "chat_id": order.get("chat_id") or "",
         }
 
+    def _apply_matching_gcode(self, storage, path):
+        if not path:
+            return
+        comment_grams = None
+        comment_hours = None
+        volume = None
+        analysis_hours = None
+        try:
+            meta = self._file_manager.get_metadata(storage, path) or {}
+            analysis = meta.get("analysis") or {}
+            seconds = analysis.get("estimatedPrintTime")
+            if seconds:
+                analysis_hours = float(seconds) / 3600.0
+            filament = analysis.get("filament") or {}
+            if isinstance(filament, dict):
+                total = 0.0
+                saw = False
+                for tool in filament.values():
+                    if isinstance(tool, dict) and tool.get("volume") is not None:
+                        total += float(tool["volume"])
+                        saw = True
+                if saw and total > 0:
+                    volume = total
+        except Exception:
+            self._logger.exception("разбор нарезки")
+        try:
+            disk = self._file_manager.path_on_disk(storage, path)
+            file_grams, file_hours = gcode_grams_hours_from_path(disk)
+            if file_grams:
+                comment_grams = file_grams
+            if file_hours:
+                comment_hours = file_hours
+        except Exception:
+            self._logger.exception("комментарии нарезки")
+        hours = comment_hours or analysis_hours
+        if not hours or hours <= 0:
+            return
+        for order in orders_awaiting_exact(path):
+            grams = comment_grams
+            if not grams and volume is not None and order.get("density"):
+                try:
+                    grams = float(volume) * float(order["density"])
+                except (TypeError, ValueError):
+                    grams = None
+            if not grams or grams <= 0:
+                continue
+            apply_exact_pricing(order.get("id"), grams, hours)
+
     def on_event(self, event, payload):
         name = (payload or {}).get("name") or ""
+        path = (payload or {}).get("path") or name
+        origin = (payload or {}).get("origin") or "local"
         self._refresh_public_status()
+        meta_event = getattr(Events, "METADATA_ANALYSIS_FINISHED", None)
+        if event == Events.PRINT_STARTED or (meta_event and event == meta_event):
+            try:
+                self._apply_matching_gcode(origin, path)
+            except Exception:
+                self._logger.exception("точная цена")
         if event == Events.PRINT_STARTED:
             order = match_print(name)
             push_event("print_started", self._event_payload(name, order))

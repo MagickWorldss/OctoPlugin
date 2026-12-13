@@ -53,6 +53,7 @@
                     <span data-bind="text: status_label"></span>
                 </div>
                 <div class="lavka-order-meta" data-bind="text: telegram"></div>
+                <div class="lavka-order-meta lavka-price" data-bind="text: price_text, visible: price_text"></div>
                 <div class="lavka-order-meta" data-bind="visible: paid_at, text: (stars_amount || 0) + ' звёзд'"></div>
                 <div class="lavka-order-meta" data-bind="visible: telegram_payment_charge_id, text: 'оплата ' + telegram_payment_charge_id"></div>
                 <div class="lavka-order-meta" data-bind="visible: extra_payment_charge_id, text: 'ещё ' + extra_payment_charge_id"></div>

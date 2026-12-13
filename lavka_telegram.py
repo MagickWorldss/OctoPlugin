@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from octoprint_lavka.pricing import customer_plain
 from octoprint_lavka.queue import (
     attach_chat,
     duplicate_order_from_printing,
@@ -17,7 +18,6 @@ from octoprint_lavka.queue import (
     materials_for_public,
     order_owned_by,
     read_public_status,
-    read_stars_price,
     stars_checkout_error,
 )
 
@@ -334,10 +334,11 @@ class LavkaTelegramBot:
             return
         self.send_text(chat_id, "Принтер не принял команду. Сейчас, возможно, нечего ставить на паузу.")
 
-    def choices(self, chat_id, title, prefix, options):
+    def choices(self, chat_id, title, prefix, options, labels=None):
         rows = []
         row = []
-        for index, name in enumerate(options):
+        shown = labels or options
+        for index, name in enumerate(shown):
             row.append({"text": str(name)[:40], "callback_data": "%s:%s" % (prefix, index)})
             if len(row) == 2:
                 rows.append(row)
@@ -356,14 +357,17 @@ class LavkaTelegramBot:
             self.send_text(chat_id, "Эта печать начата не из очереди, файл повторить нельзя.")
             return
         mats = materials_for_public()
-        self.drafts[chat_id] = {"user": user, "options": mats.get("plastics") or []}
-        self.choices(chat_id, "Какой пластик?", "wp", self.drafts[chat_id]["options"])
+        spools = mats.get("spools") or []
+        names = [spool["name"] for spool in spools] or (mats.get("plastics") or [])
+        labels = ["%s — %s €/г" % (spool["name"], spool["euro_per_gram"]) for spool in spools] or names
+        self.drafts[chat_id] = {"user": user, "options": names}
+        self.choices(chat_id, "Какая катушка?", "wp", names, labels)
 
     def finish_want(self, chat_id, address=""):
         draft = self.drafts.get(chat_id) or {}
         user = draft.get("user") or {}
         try:
-            duplicate_order_from_printing(
+            order = duplicate_order_from_printing(
                 _contact(user),
                 "Хочу себе такое",
                 draft.get("plastic", ""),
@@ -376,9 +380,13 @@ class LavkaTelegramBot:
             self.send_text(chat_id, str(exc))
             return
         self.drafts.pop(chat_id, None)
+        text = "Такая же модель в очереди. Напишу, когда начнём печатать именно её, и когда будет готова."
+        plain = customer_plain(order)
+        if plain:
+            text = text + "\n\n" + plain
         self.send_text(
             chat_id,
-            "Такая же модель в очереди. Напишу, когда начнём печатать именно её, и когда будет готова.",
+            text,
             reply_markup=self.keyboard(user.get("id")),
         )
 
@@ -408,10 +416,10 @@ class LavkaTelegramBot:
             labels = []
             for row in ships:
                 price = row.get("price_eur") or 0
-                price_s = "0 €" if price <= 0 else ("~%s €" % price)
+                price_s = "0 €" if price <= 0 else ("%s €" % price)
                 labels.append("%s — %s" % (row.get("label"), price_s))
             draft["labels"] = labels
-            self.choices(chat_id, "Куда отправить? Цены LP Express приблизительные.", "ws", labels)
+            self.choices(chat_id, "Куда отправить? Тариф запишется в этот заказ.", "ws", labels)
             return
         if prefix == "ws":
             ships = draft.get("ships") or []
@@ -616,13 +624,24 @@ class LavkaTelegramBot:
 
     def notify_print_done(self, chat, payload):
         order_id = str(payload.get("order_id") or "")
-        text = (
-            "Печать готова. Перед отправкой оплатите её звёздами Telegram. "
-            "Счёт только на этот заказ. Оплачивая, вы подтверждаете его. "
-            "Условия: /terms. Вопрос по оплате: /paysupport."
-        )
+        order = find_order(order_id) if order_id else None
+        try:
+            stars = int((order or {}).get("stars") or 0)
+        except (TypeError, ValueError):
+            stars = 0
+        if stars >= 1:
+            text = (
+                "Печать готова. Перед отправкой оплатите её звёздами Telegram. "
+                "Счёт только на этот заказ, сумма записана в нём. Оплачивая, вы подтверждаете его. "
+                "Условия: /terms. Вопрос по оплате: /paysupport."
+            )
+        else:
+            text = "Печать готова. Курс звезды не задан, счёт не отправляю."
+        plain = customer_plain(order)
+        if plain:
+            text = text + "\n\n" + plain
         markup = None
-        if order_id:
+        if order_id and stars >= 1:
             markup = {
                 "inline_keyboard": [[{"text": "Оплатить звёздами", "callback_data": "pay:" + order_id}]]
             }
@@ -643,19 +662,22 @@ class LavkaTelegramBot:
 
     def offer_stars_invoice(self, chat_id, user, order_id):
         order = find_order(order_id)
-        price = read_stars_price()
+        try:
+            stars = int((order or {}).get("stars") or 0)
+        except (TypeError, ValueError):
+            stars = 0
         error = stars_checkout_error(
             order,
             (user or {}).get("id"),
             (user or {}).get("username"),
             "XTR",
-            price,
-            price,
+            stars,
+            stars,
         )
         if error:
             self.send_text(chat_id, error)
             if (
-                price < 1
+                stars < 1
                 and order
                 and order_owned_by(order, (user or {}).get("id"), (user or {}).get("username"))
                 and self.owner_id
@@ -664,13 +686,13 @@ class LavkaTelegramBot:
                 try:
                     self.send_text(
                         int(self.owner_id),
-                        "Не выставила счёт: в настройках звёзды меньше 1.",
+                        "Не выставила счёт: курс звезды не задан или у заказа ноль звёзд.",
                     )
                 except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
                     pass
             return
         try:
-            fields = stars_invoice_fields(chat_id, order.get("id"), price)
+            fields = stars_invoice_fields(chat_id, order.get("id"), stars)
         except ValueError as exc:
             self.send_text(chat_id, str(exc))
             return
@@ -679,13 +701,17 @@ class LavkaTelegramBot:
     def handle_pre_checkout(self, query):
         user = query.get("from") or {}
         order = find_order(query.get("invoice_payload"))
+        try:
+            stars = int((order or {}).get("stars") or 0)
+        except (TypeError, ValueError):
+            stars = 0
         error = stars_checkout_error(
             order,
             user.get("id"),
             user.get("username"),
             query.get("currency"),
             query.get("total_amount"),
-            read_stars_price(),
+            stars,
         )
         payload = {"pre_checkout_query_id": query.get("id"), "ok": "false" if error else "true"}
         if error:

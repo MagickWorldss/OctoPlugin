@@ -5,21 +5,23 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 
+from octoprint_lavka.pricing import (
+    DEFAULT_SHIPPING_TEXT,
+    build_estimate,
+    customer_quote,
+    density_for_name,
+    exact_from_stored,
+    model_volume_cm3,
+    normalize_rates,
+    owner_price_text,
+    parse_shipping_lines,
+    parse_spool_lines,
+    stars_skip_reason,
+)
+
 MAX_BYTES = 50 * 1024 * 1024
 MAX_OPEN = 30
 ALLOWED = {".stl", ".3mf"}
-
-SHIPPING_OPTIONS = {
-    "pickup": {"label": "Самовывоз, Вильнюс", "price_eur": 0.0},
-    "lp_xs": {"label": "LP Express Lietuva, XS", "price_eur": 2.05},
-    "lp_s": {"label": "LP Express Lietuva, S", "price_eur": 2.55},
-    "lp_m": {"label": "LP Express Lietuva, M", "price_eur": 3.60},
-    "lp_l": {"label": "LP Express Lietuva, L", "price_eur": 4.55},
-    "lp_xl": {"label": "LP Express Lietuva, XL", "price_eur": 6.95},
-    "lp_door_m": {"label": "LP Express до двери, XS–M", "price_eur": 8.99},
-    "lp_door_l": {"label": "LP Express до двери, L", "price_eur": 10.99},
-    "lp_door_xl": {"label": "LP Express до двери, XL", "price_eur": 12.99},
-}
 
 DEFAULT_PLASTICS = "PLA\nPETG"
 DEFAULT_COLORS = "белый\nчёрный\nсерый\nкрасный\nсиний"
@@ -147,11 +149,40 @@ def _parse_stock_lines(text, default):
     return items
 
 
-def write_materials(plastics_text, colors_text, shipping_note=""):
+def _read_materials_file():
+    path = _materials_path()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def write_materials(plastics_text, colors_text, shipping_note="", shipping_text=None, rates=None):
+    existing = _read_materials_file()
+    rates = normalize_rates(existing if rates is None else rates)
+    spools = parse_spool_lines(plastics_text, rates["euro_per_gram"])
+    if shipping_text is None:
+        shipping = existing.get("shipping") if isinstance(existing.get("shipping"), list) else None
+    else:
+        shipping = parse_shipping_lines(shipping_text)
+    if not shipping:
+        shipping = parse_shipping_lines(DEFAULT_SHIPPING_TEXT)
     data = {
-        "plastics": _parse_stock_lines(plastics_text, DEFAULT_PLASTICS),
+        "plastics": [{"name": spool["name"], "in_stock": spool["in_stock"]} for spool in spools],
+        "spools": spools,
         "colors": _parse_stock_lines(colors_text, DEFAULT_COLORS),
         "shipping_note": " ".join(str(shipping_note or "").split())[:500],
+        "shipping": shipping,
+        "fill_factor": rates["fill_factor"],
+        "euro_per_gram": rates["euro_per_gram"],
+        "labor_per_gram": rates["labor_per_gram"],
+        "labor_per_hour": rates["labor_per_hour"],
+        "minimum_eur": rates["minimum_eur"],
+        "euro_per_star": rates["euro_per_star"],
         "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     path = _materials_path()
@@ -162,29 +193,129 @@ def write_materials(plastics_text, colors_text, shipping_note=""):
 
 
 def read_materials():
-    path = _materials_path()
-    if not os.path.exists(path):
-        return write_materials(DEFAULT_PLASTICS, DEFAULT_COLORS, "")
-    try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            return data
-    except (OSError, json.JSONDecodeError):
-        pass
+    data = _read_materials_file()
+    if data:
+        return data
     return write_materials(DEFAULT_PLASTICS, DEFAULT_COLORS, "")
 
 
-def materials_for_public():
+def _clean_spools(data, rates):
+    spools = []
+    raw = data.get("spools")
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("name") or "").strip()[:80]
+            if not name:
+                continue
+            try:
+                euro = float(row.get("euro_per_gram"))
+            except (TypeError, ValueError):
+                euro = rates["euro_per_gram"]
+            try:
+                density = float(row.get("density"))
+            except (TypeError, ValueError):
+                density = density_for_name(name)
+            if euro < 0:
+                euro = rates["euro_per_gram"]
+            if density <= 0:
+                density = density_for_name(name)
+            spools.append(
+                {
+                    "name": name,
+                    "euro_per_gram": round(euro, 4),
+                    "density": round(density, 4),
+                    "in_stock": bool(row.get("in_stock", True)),
+                }
+            )
+    if spools:
+        return spools
+    for row in data.get("plastics") or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        spools.append(
+            {
+                "name": name,
+                "euro_per_gram": rates["euro_per_gram"],
+                "density": density_for_name(name),
+                "in_stock": bool(row.get("in_stock", True)),
+            }
+        )
+    return spools
+
+
+def _clean_shipping(data):
+    shipping = []
+    for row in data.get("shipping") or []:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("code") or "").strip().lower()
+        title = str(row.get("title") or "").strip()[:80]
+        try:
+            euros = round(float(row.get("euros")), 2)
+        except (TypeError, ValueError):
+            continue
+        if not code or not title or euros < 0:
+            continue
+        shipping.append(
+            {
+                "code": code,
+                "euros": euros,
+                "title": title,
+                "hint": str(row.get("hint") or "")[:160],
+            }
+        )
+    if shipping:
+        return shipping
+    return parse_shipping_lines(DEFAULT_SHIPPING_TEXT)
+
+
+def tariff_state():
     data = read_materials()
+    rates = normalize_rates(data)
+    colors = data.get("colors") if isinstance(data.get("colors"), list) else []
     return {
-        "plastics": [p["name"] for p in data.get("plastics", []) if p.get("in_stock")],
-        "colors": [c["name"] for c in data.get("colors", []) if c.get("in_stock")],
-        "shipping": [
-            {"id": key, "label": opt["label"], "price_eur": opt["price_eur"]}
-            for key, opt in SHIPPING_OPTIONS.items()
-        ],
+        "spools": _clean_spools(data, rates),
+        "shipping": _clean_shipping(data),
+        "rates": rates,
+        "colors": colors,
         "shipping_note": data.get("shipping_note") or "",
+    }
+
+
+def materials_for_public():
+    state = tariff_state()
+    return {
+        "plastics": [spool["name"] for spool in state["spools"] if spool.get("in_stock")],
+        "spools": [
+            {
+                "name": spool["name"],
+                "euro_per_gram": spool["euro_per_gram"],
+                "density": spool["density"],
+            }
+            for spool in state["spools"]
+            if spool.get("in_stock")
+        ],
+        "colors": [
+            row["name"]
+            for row in state["colors"]
+            if isinstance(row, dict) and row.get("in_stock") and row.get("name")
+        ],
+        "shipping": [
+            {
+                "id": row["code"],
+                "label": row["title"],
+                "price_eur": row["euros"],
+                "hint": row.get("hint") or "",
+            }
+            for row in state["shipping"]
+        ],
+        "shipping_note": state["shipping_note"],
+        "rates": state["rates"],
     }
 
 
@@ -310,6 +441,7 @@ def for_owner():
     for order in list_orders():
         item = dict(order)
         item["status_label"] = status_label(order)
+        item["price_text"] = owner_price_text(order)
         rows.append(item)
     rows.sort(key=lambda row: row.get("created") or "", reverse=True)
     return rows
@@ -325,18 +457,31 @@ def _normalize_telegram(value):
     return contact[:64]
 
 
-def _validate_shipping(shipping_id):
+def _shipping_row(shipping_id):
     key = (shipping_id or "pickup").strip().lower()
-    if key not in SHIPPING_OPTIONS:
-        raise ValueError("Выберите доставку из списка")
-    return key
+    for row in tariff_state()["shipping"]:
+        if row["code"] == key:
+            return row
+    raise ValueError("Выберите доставку из списка")
+
+
+def _spool_row(name):
+    chosen = " ".join(str(name or "").split())[:80]
+    for spool in tariff_state()["spools"]:
+        if spool.get("in_stock") and spool["name"].casefold() == chosen.casefold():
+            return spool
+    raise ValueError("Этой катушки нет в наличии")
+
+
+def _validate_shipping(shipping_id):
+    return _shipping_row(shipping_id)
 
 
 def _check_stock(plastic, color):
     mats = materials_for_public()
     plastics = {item.casefold(): item for item in mats.get("plastics") or []}
     colors = {item.casefold(): item for item in mats.get("colors") or []}
-    chosen_plastic = " ".join(str(plastic or "").split())[:40]
+    chosen_plastic = " ".join(str(plastic or "").split())[:80]
     chosen_color = " ".join(str(color or "").split())[:40]
     if plastics and chosen_plastic.casefold() not in plastics:
         raise ValueError("Этого пластика нет в наличии")
@@ -347,9 +492,20 @@ def _check_stock(plastic, color):
 
 def _place(shipping, address):
     text = " ".join(str(address or "").split())[:200]
-    if shipping != "pickup" and len(text) < 3:
+    euros = float(shipping.get("euros") or 0) if isinstance(shipping, dict) else 0
+    if euros > 0 and len(text) < 3:
         raise ValueError("Напишите город и постамат или адрес")
     return text
+
+
+def _pricing_for(filename, payload, plastic, shipping):
+    spool = _spool_row(plastic)
+    return build_estimate(
+        model_volume_cm3(filename, payload or b""),
+        spool,
+        shipping,
+        tariff_state()["rates"],
+    )
 
 
 def add_order(
@@ -375,6 +531,7 @@ def add_order(
     ship = _validate_shipping(shipping)
     plastic, color = _check_stock(plastic, color)
     place = _place(ship, address)
+    pricing = _pricing_for(original_name, payload, plastic, ship)
     linked = str(chat_id).strip() if str(chat_id).strip().isdigit() else ""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(original_name))[:80]
     stored = uuid.uuid4().hex[:10] + "_" + safe
@@ -390,9 +547,7 @@ def add_order(
         "note": " ".join(str(note or "").split())[:280],
         "plastic": plastic,
         "color": color,
-        "shipping": ship,
-        "shipping_label": SHIPPING_OPTIONS[ship]["label"],
-        "shipping_eur": SHIPPING_OPTIONS[ship]["price_eur"],
+        "shipping": ship["code"],
         "address": place,
         "chat_id": linked,
         "status": "new",
@@ -400,6 +555,7 @@ def add_order(
         "print_name": "",
         "copied_from": source_order_id or "",
     }
+    order.update(pricing)
 
     def mutate(orders):
         open_count = sum(1 for item in orders if item.get("status") in ("new", "printing"))
@@ -443,6 +599,9 @@ def duplicate_order_from_printing(
         src_path = os.path.join(data_dir(), "uploads", stored_name)
         if not os.path.isfile(src_path):
             raise ValueError("Файл текущей печати не найден")
+        with open(src_path, "rb") as handle:
+            payload = handle.read()
+        pricing = _pricing_for(source.get("original_name") or "", payload, plastic, ship)
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", source.get("original_name") or "copy.stl")[:80]
         new_stored = uuid.uuid4().hex[:10] + "_" + safe
         dst_path = os.path.join(data_dir(), "uploads", new_stored)
@@ -457,15 +616,14 @@ def duplicate_order_from_printing(
             "note": " ".join(str(note or "").split())[:280],
             "plastic": plastic,
             "color": color,
-            "shipping": ship,
-            "shipping_label": SHIPPING_OPTIONS[ship]["label"],
-            "shipping_eur": SHIPPING_OPTIONS[ship]["price_eur"],
+            "shipping": ship["code"],
             "address": place,
             "status": "new",
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "print_name": "",
             "copied_from": source.get("id") or "",
         }
+        new_order.update(pricing)
         open_count = sum(1 for item in orders if item.get("status") in ("new", "printing"))
         if open_count >= MAX_OPEN:
             try:
@@ -605,16 +763,81 @@ def order_owned_by(order, user_id, username):
     return contact == "id" + uid
 
 
-def stars_checkout_error(order, user_id, username, currency, total_amount, price):
-    """Пустая строка, если pre_checkout можно подтвердить. Иначе текст для клиента."""
+def quote_preview(filename, payload, plastic, shipping):
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in ALLOWED:
+        raise ValueError("Нужен файл STL или 3MF")
+    payload = payload or b""
+    if len(payload) > MAX_BYTES:
+        raise ValueError("Файл больше 50 МБ")
+    ship = _validate_shipping(shipping)
+    spool = _spool_row(plastic)
+    pricing = _pricing_for(filename, payload, spool["name"], ship)
+    return customer_quote(pricing)
+
+
+def quote_printing(plastic, shipping):
+    source = find_printing_order()
+    if not source or not source.get("stored_name"):
+        raise ValueError("Сейчас ничего не печатается")
+    path = os.path.join(data_dir(), "uploads", source["stored_name"])
+    if not os.path.isfile(path):
+        raise ValueError("Файл текущей печати не найден")
+    with open(path, "rb") as handle:
+        payload = handle.read()
+    return quote_preview(source.get("original_name") or "model.stl", payload, plastic, shipping)
+
+
+def orders_awaiting_exact(print_name):
+    target = stem(print_name)
+    if not target:
+        return []
+    rows = []
+    for order in list_orders():
+        names = {stem(order.get("original_name")), stem(order.get("print_name"))}
+        names.discard("")
+        if target not in names:
+            continue
+        if order.get("pricing_mode") == "exact" or order.get("paid_at"):
+            continue
+        if order.get("status") not in ("new", "printing", "done"):
+            continue
+        if "euro_per_gram" not in order or "labor_per_hour" not in order:
+            continue
+        rows.append(dict(order))
+    return rows
+
+
+def apply_exact_pricing(order_id, grams, hours):
+    def mutate(orders):
+        for order in orders:
+            if order.get("id") != order_id:
+                continue
+            updated = exact_from_stored(order, grams, hours)
+            if not updated:
+                return dict(order)
+            order.update(updated)
+            return dict(order)
+        return None
+
+    return _with_queue(mutate)
+
+
+def stars_checkout_error(order, user_id, username, currency, total_amount, price=None):
+    """Пустая строка, если pre_checkout можно подтвердить. Иначе текст для клиента.
+
+    Сумма счёта — поле stars заказа. Аргумент price не читается, чтобы живой
+    курс не подменил уже записанную цену.
+    """
+    del price
     try:
-        stars = int(price)
+        stars = int((order or {}).get("stars") or 0)
     except (TypeError, ValueError):
         stars = 0
     if order and not order_owned_by(order, user_id, username):
         return "Этот счёт не для этого чата."
     if stars < 1:
-        return "Цена в звёздах ещё не задана."
+        return stars_skip_reason(order) or "Курс звезды не задан."
     if not order:
         return "Заказ не найден."
     if order_is_shipped(order):
