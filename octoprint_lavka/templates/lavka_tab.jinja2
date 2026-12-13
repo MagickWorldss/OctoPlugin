@@ -1,0 +1,47 @@
+<div id="tab_plugin_lavka" class="lavka">
+    <section class="lavka-stage" id="lavka_stage">
+        <img id="lavka_stream" alt="Стол принтера" data-bind="attr: {src: streamUrl}">
+        <div class="lavka-overlay">
+            <span class="lavka-state" data-bind="text: printer.stateString() || 'Нет связи'"></span>
+            <span class="lavka-percent" data-bind="text: progressLabel"></span>
+        </div>
+        <div class="lavka-stage-actions">
+            <button type="button" class="lavka-button" data-bind="click: toggleFullscreen, text: fullscreenLabel"></button>
+            <button type="button" class="lavka-button lavka-button-quiet" data-bind="click: reloadStream">Обновить картинку</button>
+        </div>
+    </section>
+
+    <aside class="lavka-side">
+        <p class="lavka-kicker">Лавка</p>
+        <h2 class="lavka-title" data-bind="text: title"></h2>
+        <div class="lavka-track" aria-hidden="true"><span data-bind="style: {width: progressWidth}"></span></div>
+        <p class="lavka-progress" data-bind="text: progressLabel"></p>
+
+        <dl class="lavka-times">
+            <div>
+                <dt>В работе</dt>
+                <dd data-bind="text: printer.printTimeString"></dd>
+            </div>
+            <div>
+                <dt>Осталось</dt>
+                <dd data-bind="text: printer.printTimeLeftString"></dd>
+            </div>
+        </dl>
+
+        <div class="lavka-temps" data-bind="foreach: temperature.tools">
+            <div class="lavka-temp">
+                <span data-bind="text: name"></span>
+                <strong data-bind="text: actual() == null ? '–' : Number(actual()).toFixed(1) + '°'"></strong>
+                <em data-bind="text: 'цель ' + (target() ? Number(target()).toFixed(0) : '0') + '°'"></em>
+            </div>
+        </div>
+
+        <!-- ko if: temperature.hasBed -->
+        <div class="lavka-temp lavka-temp-bed">
+            <span data-bind="text: temperature.bedTemp.name"></span>
+            <strong data-bind="text: temperature.bedTemp.actual() == null ? '–' : Number(temperature.bedTemp.actual()).toFixed(1) + '°'"></strong>
+            <em data-bind="text: 'цель ' + (temperature.bedTemp.target() ? Number(temperature.bedTemp.target()).toFixed(0) : '0') + '°'"></em>
+        </div>
+        <!-- /ko -->
+    </aside>
+</div>
