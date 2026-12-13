@@ -50,9 +50,11 @@
         </div>
     </div>
     <div class="control-group">
-        <label class="control-label" for="lavka-stripe">Stripe (позже)</label>
+        <label class="control-label" for="lavka-stars">Звёзды за заказ</label>
         <div class="controls">
-            <input type="text" id="lavka-stripe" class="input-block-level" data-bind="value: settings.plugins.lavka.stripe_note" placeholder="пока не используется">
+            <input type="number" id="lavka-stars" min="0" step="1" data-bind="value: settings.plugins.lavka.stars_price">
+            <span class="help-block">Сколько звёзд Telegram (валюта XTR) просить после готовой печати и до отправки. 1 звезда — одна единица по курсу Telegram, не центы и не евро. Поставьте реальное число сами: пока значение меньше 1, бот счёт не отправит. Одно число на все готовые заказы; доставку с сайта в звёзды бот не пересчитывает — включите её в эту сумму, если она входит в счёт. Число пишется в lavka-data/stars_price.txt, его читает бот.</span>
+            <span class="help-block">Карты: нужен provider token из BotFather → Payments → Stripe. Этого токена ещё нет, отдельной формы карты нет. Для звёзд токен провайдера не нужен, в счёте он пустой.</span>
         </div>
     </div>
 </form>

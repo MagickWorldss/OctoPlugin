@@ -53,6 +53,9 @@
                     <span data-bind="text: status_label"></span>
                 </div>
                 <div class="lavka-order-meta" data-bind="text: telegram"></div>
+                <div class="lavka-order-meta" data-bind="visible: paid_at, text: (stars_amount || 0) + ' звёзд'"></div>
+                <div class="lavka-order-meta" data-bind="visible: telegram_payment_charge_id, text: 'оплата ' + telegram_payment_charge_id"></div>
+                <div class="lavka-order-meta" data-bind="visible: extra_payment_charge_id, text: 'ещё ' + extra_payment_charge_id"></div>
                 <button type="button" class="lavka-button" data-bind="click: $root.markOrder, visible: status === 'new'">Это печатается</button>
             </div>
         </div>

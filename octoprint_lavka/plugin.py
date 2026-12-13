@@ -13,9 +13,11 @@ from octoprint_lavka.queue import (
     push_event,
     write_bot_username,
     write_display_name,
+    parse_stars_price,
     write_materials,
     write_owner_user_id,
     write_public_status,
+    write_stars_price,
 )
 
 _STATE_LABELS = {
@@ -68,7 +70,7 @@ class LavkaPlugin(
             shipping_note="Тарифы LP Express приблизительные, точную сумму уточним перед отправкой.",
             telegram_bot_token="",
             owner_user_id=_read_owner_default(),
-            stripe_note="",
+            stars_price=0,
         )
 
     def _display_name(self):
@@ -97,6 +99,7 @@ class LavkaPlugin(
         owner = (self._settings.get(["owner_user_id"]) or _read_owner_default()).strip()
         if owner:
             write_owner_user_id(owner)
+        write_stars_price(parse_stars_price(self._settings.get(["stars_price"])))
         token = (self._settings.get(["telegram_bot_token"]) or "").strip()
         if token:
             path = _telegram_env_path()
@@ -108,6 +111,8 @@ class LavkaPlugin(
     def on_settings_save(self, data):
         if "display_name" in data:
             data["display_name"] = clean_name(data.get("display_name"))
+        if "stars_price" in data:
+            data["stars_price"] = parse_stars_price(data.get("stars_price"))
         octoprint.plugin.SettingsPlugin.on_settings_save(self, data)
         self._sync_files()
 
@@ -133,10 +138,13 @@ class LavkaPlugin(
     def on_after_startup(self):
         self._sync_files()
         self._refresh_public_status()
-        self._logger.info("Лавка 0.3.0, название: %s", self._display_name())
+        self._logger.info("Лавка 0.4.0, название: %s", self._display_name())
 
     def on_print_progress(self, storage, path, progress):
         self._refresh_public_status()
+
+    def is_api_protected(self):
+        return True
 
     def on_api_get(self, request):
         self._refresh_public_status()

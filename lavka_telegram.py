@@ -11,10 +11,37 @@ import urllib.request
 from octoprint_lavka.queue import (
     attach_chat,
     duplicate_order_from_printing,
+    find_order,
     find_printing_order,
+    mark_order_paid,
     materials_for_public,
+    order_owned_by,
     read_public_status,
+    read_stars_price,
+    stars_checkout_error,
 )
+
+
+def stars_invoice_fields(chat_id, order_id, amount):
+    """Поля sendInvoice для XTR. Сумма — число звёзд, не центы: XTR нет в currencies.json."""
+    stars = int(amount)
+    if stars < 1:
+        raise ValueError("Цена в звёздах ещё не задана")
+    oid = str(order_id or "").strip()
+    if not oid or len(oid.encode("utf-8")) > 128:
+        raise ValueError("Некорректный заказ")
+    start = "pay" + "".join(ch for ch in oid if ch.isalnum() or ch in "_-")[:50]
+    description = "Заказ %s. Оплата звёздами за готовую печать, перед отправкой." % oid
+    return {
+        "chat_id": chat_id,
+        "title": "Печать готова",
+        "description": description[:255],
+        "payload": oid,
+        "provider_token": "",
+        "currency": "XTR",
+        "prices": json.dumps([{"label": "XTR", "amount": stars}], separators=(",", ":")),
+        "start_parameter": start,
+    }
 
 POLL_TIMEOUT = 20
 API_ROOT = "https://api.telegram.org/bot{token}/{method}"
@@ -250,6 +277,8 @@ class LavkaTelegramBot:
             "Здесь видно, что происходит на столе, без чужих заказов и контактов.\n\n"
             "Когда оставите модель на сайте и укажете этот же Telegram, я напишу, "
             "что печать началась и что она готова, и пришлю снимок и таймлапс.\n\n"
+            "Оплата — звёздами, отдельным счётом на ваш заказ, когда печать уже готова "
+            "и ещё не отправлена.\n\n"
             "Если на столе печатается чужая модель и она понравилась — «Хочу себе такое» "
             "поставит такую же в очередь.\n\n"
             "Живое видео открывается кнопкой «Смотреть стол».",
@@ -397,10 +426,16 @@ class LavkaTelegramBot:
             self.finish_want(chat_id, "")
 
     def handle_update(self, update):
+        if "pre_checkout_query" in update:
+            self.handle_pre_checkout(update["pre_checkout_query"])
+            return
         if "callback_query" in update:
             self.handle_callback(update["callback_query"])
             return
         message = update.get("message") or {}
+        if message.get("successful_payment"):
+            self.handle_successful_payment(message)
+            return
         user = message.get("from") or {}
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
@@ -411,19 +446,42 @@ class LavkaTelegramBot:
             self.remember_user(user)
             self.drafts.pop(chat_id, None)
             self.welcome(chat_id, user.get("id"))
+            payload = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+            if payload.startswith("pay"):
+                self.offer_stars_invoice(chat_id, user, payload[3:])
             return
-        draft = self.drafts.get(chat_id)
-        if draft and draft.get("step") == "address" and text and not text.startswith("/"):
-            self.finish_want(chat_id, text)
+        if text.startswith("/paysupport"):
+            self.remember_user(user)
+            self.drafts[chat_id] = {"step": "paysupport", "user": user}
+            self.send_text(
+                chat_id,
+                "Опишите проблему с оплатой одним сообщением. Ответит мастерская. "
+                "Поддержка Telegram с этой покупкой не поможет.",
+            )
             return
-        if str(user.get("id")) == str(self.owner_id) and text in ("/pause", "/resume", "/cancel"):
-            self.octo_job_command(chat_id, text.lstrip("/"))
+        if text.startswith("/terms"):
+            self.send_text(
+                chat_id,
+                "Счёт в звёздах приходит после готовой печати и до отправки, только на ваш заказ. "
+                "В него входит то, что вы указали на странице мастерской: модель, пластик, цвет и доставка. "
+                "Оплачивая счёт, вы подтверждаете этот заказ.",
+            )
             return
         if text.startswith("/status"):
             self.send_text(chat_id, self.status_text(), reply_markup=self.keyboard(user.get("id")))
             return
         if text.startswith("/photo"):
             self.send_snapshot(chat_id)
+            return
+        if str(user.get("id")) == str(self.owner_id) and text in ("/pause", "/resume", "/cancel"):
+            self.octo_job_command(chat_id, text.lstrip("/"))
+            return
+        draft = self.drafts.get(chat_id)
+        if draft and draft.get("step") == "address" and text and not text.startswith("/"):
+            self.finish_want(chat_id, text)
+            return
+        if draft and draft.get("step") == "paysupport" and text and not text.startswith("/"):
+            self.forward_paysupport(chat_id, user, text)
             return
         self.send_text(chat_id, "Кнопки ниже. Если их не видно — нажмите /start.", reply_markup=self.keyboard(user.get("id")))
 
@@ -449,6 +507,9 @@ class LavkaTelegramBot:
             return
         if data == "want":
             self.begin_want(chat_id, user)
+            return
+        if data.startswith("pay:"):
+            self.offer_stars_invoice(chat_id, user, data.split(":", 1)[1])
             return
         if data.split(":", 1)[0] in ("wp", "wc", "ws"):
             self.handle_want_choice(chat_id, user, data)
@@ -527,27 +588,159 @@ class LavkaTelegramBot:
         who = payload.get("telegram") or ""
         if who:
             admin_text += "\nЗаказ: %s" % who
+        chat = self.customer_chat(payload)
+        if etype == "print_done" and payload.get("order_id") and not chat:
+            admin_text += "\nСчёт не отправлен: клиент не нажимал /start."
         if self.owner_id:
             try:
                 self.send_text(int(self.owner_id), admin_text, reply_markup=self.keyboard(self.owner_id))
             except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
                 pass
-        chat = self.customer_chat(payload)
-        if not chat or str(chat) == str(self.owner_id):
+        if not chat:
             return
         try:
+            if etype == "print_done":
+                self.notify_print_done(chat, payload)
+                return
+            if str(chat) == str(self.owner_id):
+                return
             if etype == "print_started":
                 self.send_text(chat, "Ваша модель встала на стол.")
                 self.send_snapshot(chat)
-            elif etype == "print_done":
-                self.send_text(chat, "Печать готова. Оплата будет после печати, перед отправкой.")
-                self.send_snapshot(chat)
-                self.send_timelapse(chat, payload.get("name") or "")
             elif etype == "print_failed":
                 self.send_text(chat, "Печать остановилась с ошибкой. Заказ снова в очереди.")
             elif etype == "print_cancelled":
                 self.send_text(chat, "Печать отменена. Заказ снова в очереди.")
         except (RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+            pass
+
+    def notify_print_done(self, chat, payload):
+        order_id = str(payload.get("order_id") or "")
+        text = (
+            "Печать готова. Перед отправкой оплатите её звёздами Telegram. "
+            "Счёт только на этот заказ. Оплачивая, вы подтверждаете его. "
+            "Условия: /terms. Вопрос по оплате: /paysupport."
+        )
+        markup = None
+        if order_id:
+            markup = {
+                "inline_keyboard": [[{"text": "Оплатить звёздами", "callback_data": "pay:" + order_id}]]
+            }
+        self.send_text(chat, text, reply_markup=markup)
+        self.send_snapshot(chat)
+        self.send_timelapse(chat, payload.get("name") or "")
+
+    def forward_paysupport(self, chat_id, user, text):
+        self.drafts.pop(chat_id, None)
+        note = " ".join(text.split())[:1000]
+        if self.owner_id and str(chat_id) != str(self.owner_id):
+            try:
+                self.send_text(int(self.owner_id), "Вопрос по оплате от %s:\n%s" % (_contact(user), note))
+            except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+                self.send_text(chat_id, "Не смогла передать сообщение. Напишите ещё раз через /paysupport.")
+                return
+        self.send_text(chat_id, "Передала мастерской. Ответ придёт в этот чат.")
+
+    def offer_stars_invoice(self, chat_id, user, order_id):
+        order = find_order(order_id)
+        price = read_stars_price()
+        error = stars_checkout_error(
+            order,
+            (user or {}).get("id"),
+            (user or {}).get("username"),
+            "XTR",
+            price,
+            price,
+        )
+        if error:
+            self.send_text(chat_id, error)
+            if (
+                price < 1
+                and order
+                and order_owned_by(order, (user or {}).get("id"), (user or {}).get("username"))
+                and self.owner_id
+                and str(chat_id) != str(self.owner_id)
+            ):
+                try:
+                    self.send_text(
+                        int(self.owner_id),
+                        "Не выставила счёт: в настройках звёзды меньше 1.",
+                    )
+                except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+                    pass
+            return
+        try:
+            fields = stars_invoice_fields(chat_id, order.get("id"), price)
+        except ValueError as exc:
+            self.send_text(chat_id, str(exc))
+            return
+        self.api("sendInvoice", fields)
+
+    def handle_pre_checkout(self, query):
+        user = query.get("from") or {}
+        order = find_order(query.get("invoice_payload"))
+        error = stars_checkout_error(
+            order,
+            user.get("id"),
+            user.get("username"),
+            query.get("currency"),
+            query.get("total_amount"),
+            read_stars_price(),
+        )
+        payload = {"pre_checkout_query_id": query.get("id"), "ok": "false" if error else "true"}
+        if error:
+            payload["error_message"] = error[:200]
+        self.api("answerPreCheckoutQuery", payload)
+
+    def handle_successful_payment(self, message):
+        payment = message.get("successful_payment") or {}
+        if payment.get("currency") != "XTR":
+            return
+        user = message.get("from") or {}
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
+        order_id = str(payment.get("invoice_payload") or "")
+        order = find_order(order_id)
+        if not order or not order_owned_by(order, user.get("id"), user.get("username")):
+            if self.owner_id:
+                try:
+                    self.send_text(
+                        int(self.owner_id),
+                        "Пришла оплата звёздами, но она не совпала с заказом %s (%s)."
+                        % (order_id[:32], _contact(user)),
+                    )
+                except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+                    pass
+            return
+        result = mark_order_paid(order_id, payment.get("telegram_payment_charge_id"), payment.get("total_amount"))
+        if not result:
+            if self.owner_id:
+                try:
+                    self.send_text(
+                        int(self.owner_id),
+                        "Оплата заказа %s не записана: нет идентификатора платежа." % order_id[:32],
+                    )
+                except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+                    pass
+            return
+        paid = result.get("order") or order
+        handle = paid.get("telegram") or _contact(user)
+        stars = paid.get("stars_amount") or payment.get("total_amount")
+        if result.get("fresh") and chat_id:
+            self.send_text(chat_id, "Оплата звёздами прошла. Дальше — отправка.")
+        if not self.owner_id:
+            return
+        if result.get("extra"):
+            note = "По заказу %s пришла повторная оплата от %s. Первая уже записана." % (order_id, handle)
+        elif result.get("fresh"):
+            note = "Заказ %s оплачен звёздами (%s).\n%s\nДальше отправка." % (order_id, stars, handle)
+        else:
+            return
+        if str(chat_id) == str(self.owner_id) and result.get("fresh"):
+            return
+        try:
+            self.send_text(int(self.owner_id), note)
+        except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError, OSError):
             pass
 
     def poll_events(self):
@@ -569,7 +762,9 @@ class LavkaTelegramBot:
                     {
                         "timeout": POLL_TIMEOUT,
                         "offset": self.offset,
-                        "allowed_updates": json.dumps(["message", "callback_query"]),
+                        "allowed_updates": json.dumps(
+                            ["message", "callback_query", "pre_checkout_query"]
+                        ),
                     },
                 )
             except Exception as exc:
@@ -593,6 +788,7 @@ def main():
     if not token:
         print("нет токена, бот не запущен", flush=True)
         return
+    print("бот слушает обновления", flush=True)
     LavkaTelegramBot(token).run()
 
 

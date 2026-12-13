@@ -23,6 +23,8 @@ SHIPPING_OPTIONS = {
 
 DEFAULT_PLASTICS = "PLA\nPETG"
 DEFAULT_COLORS = "белый\nчёрный\nсерый\nкрасный\nсиний"
+# 0 значит «хозяин ещё не назвал цену». 1 XTR в Bot API — одна звезда, не цент.
+STARS_PRICE_UNSET = 0
 
 
 def data_dir():
@@ -290,20 +292,24 @@ def stem(name):
     return base.strip()
 
 
-def _label(status):
+def status_label(order):
+    if order.get("shipped_at") or order.get("status") == "shipped":
+        return "отправлено"
+    if order.get("paid_at"):
+        return "оплачено, ждёт отправки"
     return {
         "new": "ждёт",
         "printing": "печатается",
         "done": "готово",
         "cancelled": "отменено",
-    }.get(status, status)
+    }.get(order.get("status"), order.get("status") or "")
 
 
 def for_owner():
     rows = []
     for order in list_orders():
         item = dict(order)
-        item["status_label"] = _label(order.get("status"))
+        item["status_label"] = status_label(order)
         rows.append(item)
     rows.sort(key=lambda row: row.get("created") or "", reverse=True)
     return rows
@@ -524,6 +530,133 @@ def match_print(print_name):
                 order["status"] = "printing"
                 order["print_name"] = os.path.basename(print_name)[:120]
                 return order
+        return None
+
+    return _with_queue(mutate)
+
+
+def _stars_path():
+    return os.path.join(data_dir(), "stars_price.txt")
+
+
+def parse_stars_price(value):
+    if value is None or str(value).strip() == "":
+        return STARS_PRICE_UNSET
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        try:
+            number = int(float(str(value).strip()))
+        except (TypeError, ValueError):
+            return STARS_PRICE_UNSET
+    if number < 0:
+        return STARS_PRICE_UNSET
+    return number
+
+
+def read_stars_price():
+    try:
+        with open(_stars_path(), encoding="utf-8") as handle:
+            return parse_stars_price(handle.read())
+    except OSError:
+        return STARS_PRICE_UNSET
+
+
+def write_stars_price(value):
+    number = parse_stars_price(value)
+    path = _stars_path()
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("%s\n" % number)
+    os.chmod(path, 0o644)
+    return number
+
+
+def find_order(order_id):
+    oid = str(order_id or "").strip()
+    if not oid or len(oid) > 64:
+        return None
+    for order in list_orders():
+        if order.get("id") == oid:
+            return dict(order)
+    return None
+
+
+def order_is_paid(order):
+    return bool((order or {}).get("paid_at"))
+
+
+def order_is_shipped(order):
+    order = order or {}
+    return bool(order.get("shipped_at")) or order.get("status") == "shipped"
+
+
+def order_owned_by(order, user_id, username):
+    order = order or {}
+    uid = str(user_id or "")
+    if not uid.isdigit():
+        return False
+    chat = str(order.get("chat_id") or "")
+    if chat and chat == uid:
+        return True
+    contact = str(order.get("telegram") or "").strip().lstrip("@").lower()
+    handle = str(username or "").strip().lstrip("@").lower()
+    if handle and contact == handle:
+        return True
+    return contact == "id" + uid
+
+
+def stars_checkout_error(order, user_id, username, currency, total_amount, price):
+    """Пустая строка, если pre_checkout можно подтвердить. Иначе текст для клиента."""
+    try:
+        stars = int(price)
+    except (TypeError, ValueError):
+        stars = 0
+    if order and not order_owned_by(order, user_id, username):
+        return "Этот счёт не для этого чата."
+    if stars < 1:
+        return "Цена в звёздах ещё не задана."
+    if not order:
+        return "Заказ не найден."
+    if order_is_shipped(order):
+        return "Заказ уже отмечен к отправке."
+    if order.get("status") != "done":
+        return "Оплатить можно только готовую печать."
+    if order_is_paid(order):
+        return "Этот заказ уже оплачен."
+    if currency != "XTR":
+        return "Нужны звёзды Telegram."
+    try:
+        amount = int(total_amount)
+    except (TypeError, ValueError):
+        return "Сумма счёта нечитаема."
+    if amount != stars:
+        return "Сумма устарела. Запросите счёт ещё раз."
+    return ""
+
+
+def mark_order_paid(order_id, charge_id, stars_amount):
+    charge = str(charge_id or "").strip()[:128]
+    if not charge:
+        return None
+    try:
+        stars = int(stars_amount)
+    except (TypeError, ValueError):
+        return None
+
+    def mutate(orders):
+        for order in orders:
+            if order.get("id") != order_id:
+                continue
+            previous = str(order.get("telegram_payment_charge_id") or "")
+            if order.get("paid_at") and previous == charge:
+                return {"order": dict(order), "fresh": False, "extra": False}
+            if order.get("paid_at"):
+                order["extra_payment_charge_id"] = charge
+                return {"order": dict(order), "fresh": False, "extra": True}
+            order["paid_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            order["telegram_payment_charge_id"] = charge
+            order["stars_amount"] = stars
+            return {"order": dict(order), "fresh": True, "extra": False}
         return None
 
     return _with_queue(mutate)

@@ -2,7 +2,7 @@ from setuptools import find_packages, setup
 
 setup(
     name="OctoPrint-Lavka",
-    version="0.3.0",
+    version="0.4.0",
     description="Лавка: витрина печати, очередь заказов и уведомления",
     author="Smokier",
     author_email="195760507+MagickWorldss@users.noreply.github.com",
